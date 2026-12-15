@@ -14,7 +14,11 @@ This is an addendum to the [original handoff](VRUpscale-Next-Implementation-Plan
 | Steam Link with VR View closed | The tester saw the grid. Offline marker replay identified 712 steady draws per eye. | Live detection found pairs in 0/57 snapshots. Separate rotating targets lack an independent eye label. |
 | PICO Connect with VR View closed | The scene submitted 2,238 frames. The tester saw no grid. | Shared textures opened, but there were zero matching draws and 0/28 paired snapshots. No scale overwrite was observed. |
 
-### Next engineering work
+## Main target for the next iteration
+
+The [active roadmap](../ROADMAP.md) takes priority for new work. Start with Steam Link stereo measurement, Full Frame FSR 1 and fixed Circular FSR 1. The [agent handoff](AGENT-HANDOFF.md) maps the unresolved questions to source files and tests. The observations below describe the 0.7.2 baseline.
+
+### Route diagnostics and shutdown checks
 
 1. **Steam Link** — Start in [StereoLayout::Identify](../../src/stereo.h) and [CollectJobs](../../src/upscaler.cpp). Find a live signal for left and right on separate full targets that works with equal-size game inputs. Keep [marker replay](../../app/check_layout.h) offline. Never infer the side from draw order, serial numbers or saved target aliases.
 2. **Regression tests** — Extend [stereo tests](../../test/stereo.inc) and [trace replay](../../test/check_layout.cpp) with a shared cropped pass followed by rotating full targets. Cover repeated or reordered draws, missing eyes, stale pairs, target reuse and a mirror opening. Ambiguous cases must leave resolution unchanged and must not mix temporal history.

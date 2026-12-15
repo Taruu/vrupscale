@@ -8,6 +8,8 @@ This fork of [Zakhazerd/vrupscale at 85d758a](https://github.com/Zakhazerd/vrups
 
 **Headset results on 15 December 2026.** With VR View closed, the grid reached the PICO 4 Pro through Steam Link only. Neither route confirmed both eyes live. Keep Steam Link and PICO Connect at Native 1.00×. See the [test results and next steps](https://github.com/Taruu/vrupscale/blob/codex/vrupscale-next/docs/plans/2026-12-15-hardware-follow-up.md).
 
+**[Main roadmap](docs/ROADMAP.md)** — First deliver Full Frame and fixed Circular FSR 1 on Steam Link without eye tracking. Evaluate FSR 2 and DLSS Super Resolution next. Extend eye tracking last. See the [project review and questions for agents](https://github.com/Taruu/vrupscale/blob/codex/vrupscale-next/docs/plans/AGENT-HANDOFF.md).
+
 ## Standalone headset check
 
 Install the matching 0.7.2 proxy with SteamVR closed. Close the controller and start SteamVR through Steam Link without launching a game. Keep **VR View** and the dashboard closed. Run **StereoCheck.cmd** from this package. Look at the circular target with both eyes. The yellow frame and cyan grid should appear after 3 seconds, stay for 19 seconds, then disappear. The check exits after 25 seconds and leaves SteamVR running. Esc ends the check early.
