@@ -40,7 +40,7 @@ bool VrLinkPollQuit();
 // settings folder) registered through IVRApplications as a dashboard overlay app, with SteamVR's
 // auto-launch switched on. SteamVR lists it under its startup overlay apps, where the user can switch
 // it off too.
-constexpr const char *kVrAppKey = "zakhazerd.vrupscale";
+constexpr const char *kVrAppKey = "local.vrupscalenext";
 constexpr const wchar_t *kLaunchArg = L"--from-steamvr";   // the manifest's arguments
 
 struct AutoLaunchJob {

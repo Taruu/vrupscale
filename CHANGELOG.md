@@ -1,6 +1,21 @@
 # Change log
 
-What changed in each version of vrupscale, newest first.
+## 0.7.1 - Headset visibility check
+
+- Tint now draws a fixed yellow frame with a cyan 3x3 grid and dark outlines in each processed eye. Turn it off after checking the headset.
+
+## 0.7.0 • VRUpscale Next preview
+
+- New game profiles start disabled. Enabling one selects FSR 1 Ultra Quality by default. Hybrid is an opt-in preset of the existing Temporal algorithm.
+- Added a native three-tab controller, per-scene opt-in, measured stereo resolution checks and crash recovery for global SteamVR scale and Auto/Custom state.
+- Added fixed and tracked patches with full proxy composition, a local temporal work window and luminance history for tracked input.
+- Added bounded traces, per-eye and paired GPU diagnostics, sanitized exports and a recovery script. Removed automatic updates and publishing from the build.
+- Added isolated image-only D3D11 experiments. Experimental runtimes are excluded from the standard package.
+- Hardware acceptance is pending. See the included test matrix.
+
+## Upstream history
+
+Older entries describe the original vrupscale releases. Their installer, settings and shortcut behavior can differ from this fork.
 
 ## 0.6.7
 

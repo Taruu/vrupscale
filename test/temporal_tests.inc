@@ -1777,6 +1777,7 @@ static Image HoldGaze(Gfx &g, EyeTarget &tgt, ID3D11ShaderResourceView *view, in
     return out;
 }
 
+static uint64_t SumNewFrames();
 static void RunGazeTest(Gfx &g, const Sequence &mov, const char *iniBase, const char *reqShared, float F, UINT misc)
 {
     printf("[eye tracking: the temporal area follows the gaze]\n");
@@ -1824,7 +1825,7 @@ static void RunGazeTest(Gfx &g, const Sequence &mov, const char *iniBase, const 
     CHECK(centred && Status() && st.gaze.source == 0, "no eye tracker: the area stays centred (status: no source)");
 
     // 2. the eye tracking client starts publishing
-    HANDLE gm = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(FakeGaze), L"VRCFTMemmapData");
+    HANDLE gm = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(FakeGaze), PrivateGazeMap());
     g_fakeGaze = gm ? (volatile FakeGaze *)MapViewOfFile(gm, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(FakeGaze)) : nullptr;
     CHECK(g_fakeGaze != nullptr, "test: Bigscreen's shared gaze data stand-in created");
     if (!g_fakeGaze) return;
@@ -1982,6 +1983,74 @@ static void RunGazeTest(Gfx &g, const Sequence &mov, const char *iniBase, const 
     }
     ok = Status() && st.gaze.calState == kVuCalFailed && fabsf(st.current.gazeOffset[0] - 0.12f) < 0.005f;
     CHECK(ok, "a calibration with a restless gaze fails and keeps the offset (\"%s\")", Status() ? st.gaze.calMessage : "?");
+
+    // One proxy is mandatory. Compare the entire outside of the visible patch with
+    // the direct bilinear reference and verify both eyes under rapid fixation changes.
+    for(const char *method : {"fsr","hybrid"}) for(float work : {.40f,.50f,.60f}) {
+        if (!strcmp(method,"fsr") && work>.4f) continue;
+        snprintf(ini,sizeof(ini),"%srequireShared=%s\n[upscale]\nmode=%s\npatch=1\nfxaa=after\n"
+                 "upscaleFactor=%.2f\nsharpness=0.20\n[temporal]\ngazeArea=0.40\n"
+                 "[eyes]\nfollowGaze=1\nprocessingArea=%.2f\nprojection=-1 1 -1 1 -1 1 -1 1\n",
+                 iniBase,reqShared,method,F,work);
+        WriteIni(ini); Pump(g);
+        DebugStats old=Stats();
+        g_gazeTx=g_gazeTy=0;
+        Frames(0,5);
+        bool pixels=true, cache=true, moved=true;
+        double maxMae=0;
+        for(int k=0;k<6;k++) {
+            g_gazeTx = k<2 ? k*.06f : (k%2?1.f:-1.f);
+            g_gazeTy = k<2 ? 0.f : (k%2?-.8f:.8f);
+            Frames(5+k,1);
+            for (int eye=0;eye<2;++eye) {
+                Image image=DrawEye(g,tgt,views[eye],eye,nullptr,true);
+                Image ref=Bilinear(mov.in[eye][(5+k)%mov.frames],OW,OH,1);
+                pixels=pixels && AllFinite(image);
+                double se=0; int num=0;
+                for(int y=0;y<OH;y+=3) for(int x=0;x<OW;x+=3) {
+                    if((k<2 && (x>OW*.20 && x<OW*.80)) ||
+                       (k>=2 && (k%2 ? x>OW*.45 : x<OW*.55))) continue;
+                    for(int c=0;c<3;c++) { se+=fabs(image.at(x,y)[c]-ref.at(x,y)[c]); num++; }
+                }
+                maxMae=std::max(maxMae,se/num);
+            }
+            if (!strcmp(method,"hybrid")) {
+                auto bounds=GazeRegions();
+                moved=moved && bounds.size()==2;
+                for(auto &b:bounds) {
+                    moved=moved && b.rw==(unsigned)ceilf(OW*work/16)*16 && b.rh==(unsigned)ceilf(OH*work/16)*16;
+                    if(k>=2) moved=moved && (k%2 ? b.rx+b.rw==b.ow : b.rx==0);
+                }
+                for(int j=0;j<StreamCount();j++) {
+                    uint32_t state[32]={}; g_debugStream(j,state);
+                    if(state[17]) cache=cache && state[26] && state[27]>=state[19] &&
+                        state[27]+(UINT)ceilf(OW*.4f/16)*16<=state[19]+state[21];
+                }
+            }
+        }
+        DebugStats end=Stats();
+        CHECK(pixels && maxMae<.012,"patch %s %.2f: finite, peripheral matches source (worst MAE %.5f)",method,work,maxMae);
+        CHECK(end.compositions>old.compositions && (strcmp(method,"hybrid") ?
+            end.temporalRuns==old.temporalRuns : end.spatial==old.spatial && cache && moved),
+            "patch %s %.2f: isolated reconstruction, composition, aligned local work and cache policy",method,work);
+        if (!strcmp(method,"hybrid")) {
+            uint64_t beforeCount=SumNewFrames();
+            for(int j=0;j<4;j++) { WriteGaze(-1,0); DrawEye(g,tgt,views[0],0,nullptr,false); Sleep(5); }
+            CHECK(SumNewFrames()==beforeCount,"patch repeated frame never advances GPU history");
+        }
+    }
+    g_fakeGaze->valid=0;
+    Sleep(570); Pump(g);
+    UploadSlices(g,app,mov.in[0][0],mov.in[1][0]);
+    for(int e=0;e<2;e++) DrawEye(g,tgt,views[e],e,nullptr,false);
+    r=GazeRegions();
+    bool centeredAgain=r.size()==2;
+    for(auto &x:r) centeredAgain=centeredAgain && abs((int)(x.rx*2+x.rw)-(int)x.ow)<=16 && abs((int)(x.ry*2+x.rh)-(int)x.oh)<=16;
+    CHECK(centeredAgain && Status() && !st.gaze.following,"stale tracking returns both eyes to fixed center");
+    g_gazeTx=-1; g_gazeTy=0;
+    Frames(1,5);
+    r=GazeRegions();
+    CHECK(r.size()==2 && r[0].rx==0 && r[1].rx==0,"stable samples resume tracking in both eyes");
 
     UnmapViewOfFile((void *)g_fakeGaze);
     g_fakeGaze = nullptr;
@@ -2200,6 +2269,29 @@ static void RunTemporalTests(Gfx &g, const char *outDir, const char *reqShared, 
     printf("[temporal: quality vs FSR 1 on a moving sequence (%dx%d -> %dx%d, %d frames, 2 eyes)]\n", W, H, OW, OH, seqFrames);
     const float kFovArea = 0.6f;   // the default temporalArea
     SetFovRegion(OW, OH, kFovArea);   // also measure the regions the foveation test compares
+    if (!strcmp(EnvStr("VRUPSCALE_TEST_ONLY"),"sweep")) {
+        printf("factor,area,method,moving,tolerance,background_db,grating_db,trail_db,object_db,whole_db,stability_db\n");
+        for (float area : {.60f,1.f}) {
+            auto measure = [&](const char *method,float moving,float tol) {
+                // Invalidate history between runs so even the first scored frame is matched.
+                snprintf(ini,sizeof(ini),"%srequireShared=%s\n[upscale]\nenabled=0\n",tIniBase,reqShared);
+                WriteIni(ini); Pump(g);
+                snprintf(ini,sizeof(ini),"%srequireShared=%s\n[upscale]\nmode=%s\nupscaleFactor=%.2f\nsharpness=0.20\n"
+                    "sharpnessArea=%.2f\nfxaa=off\n[temporal]\ntemporalArea=%.2f\nlocalTrust=%.2f\nresidualTol=%.2f\n",
+                    tIniBase,reqShared,method,F,area,area,moving,tol);
+                WriteIni(ini); Pump(g);
+                SeqResult a=RunSequence(g,tgt,mov,app,views,8);
+                printf("%.2f,%.2f,%s,%.2f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",F,area,method,moving,tol,
+                       a.bg.Psnr(),a.grating.Psnr(),a.trail.Psnr(),a.obj.Psnr(),a.all.Psnr(),a.flicker.Psnr());
+                CHECK(AllFinite(a.lastOut),"finite output");
+            };
+            measure("fsr",1,1.5f);
+            measure("temporal",1,1.5f);
+            for(float tol:{1.f,.75f,1.5f}) for(float moving:{0.f,.35f,.7f,1.f}) measure("hybrid",moving,tol);
+        }
+        ClearAll(g); SafeRelease(views[0]); SafeRelease(views[1]); SafeRelease(app); tgt.Release();
+        return;
+    }
     snprintf(ini, sizeof(ini), "%srequireShared=%s\n[upscale]\nmode=fsr\nupscaleFactor=%.2f\nsharpness=0.5\n[temporal]\ntemporalArea=1\n", tIniBase, reqShared, F);
     WriteIni(ini);
     Pump(g);

@@ -118,7 +118,7 @@ std::wstring SelfExe()
     return std::wstring(buf, n);
 }
 
-const wchar_t *kManifestName = L"vrupscale.vrmanifest";
+const wchar_t *kManifestName = L"VRUpscaleNext.vrmanifest";
 
 bool WriteText(const std::wstring &path, const std::string &text)
 {
@@ -195,7 +195,7 @@ bool VrLinkOpen(std::wstring &error)
             error = InitErrorText(err);
         } else {
             g_linkSystem = (void **)a.get("FnTable:IVRSystem_026", &err);
-            if (g_linkSystem && err == 0) {
+            if (g_linkSystem && err == 0 && g_linkSystem[30] && g_linkSystem[47]) {
                 g_linked = true;
             } else {   // without events the connection would only keep SteamVR waiting when it quits
                 g_linkSystem = nullptr;
@@ -264,7 +264,7 @@ std::string ManifestText(const std::wstring &binaryPath)
            "         \"is_dashboard_overlay\" : true,\n"
            "         \"strings\" : {\n"
            "            \"en_us\" : {\n"
-           "               \"name\" : \"vrupscale\",\n"
+           "               \"name\" : \"VRUpscale Next\",\n"
            "               \"description\" : \"Upscaling in SteamVR's compositor: starts the vrupscale app with SteamVR\"\n"
            "            }\n"
            "         }\n"

@@ -1,0 +1,60 @@
+#pragma once
+#include "core.h"
+#include "../src/settings.h"
+
+namespace app {
+enum class SceneState {
+    Offline, LinkUnavailable, InterfaceUnavailable, Dashboard, NoScene,
+    Unidentified, PropertyError, Excluded, OwnerChanged, Eligible
+};
+const char *SceneDescription(SceneState state);
+struct Scene {
+    SceneState state=SceneState::Offline;
+    std::string key, runtime;
+    uint32_t pid=0, w=0, h=0;
+    float hz=0, projection[8]{};
+};
+enum class PauseCause {
+    None, Stale, ExternalEdit, InvalidTarget, Disconnected, MissingPair,
+    MismatchedEyes, OwnerChanged, ApplyFailed, SettingsChanged, Unverified, Recovery
+};
+const char *PauseCode(PauseCause cause);
+struct Snapshot {
+    Scene scene;
+    VuSettings profile=DefaultSettings();
+    VuStatus status{};
+    bool live=false, verified=false, quit=false, compare=false, paused=false;
+    VuEye original[2]{}, observed[2]{};
+    PauseCause cause=PauseCause::None;
+    std::wstring message;
+};
+
+bool ValidKey(const std::string &key);
+std::wstring ProfilePath(const std::string &key);
+void LoadProfileOrDefaults(const std::wstring &path,VuSettings &profile);
+Scene CurrentScene();
+bool VerifiedPair(const VuEye before[2], const VuEye after[2], float factor, DWORD now);
+void AppLog(const char *event, uint32_t tag=0);
+std::string StatusText(const VuStatus &s);
+bool WriteTextFile(const std::wstring &path,const std::string &data);
+bool ExportReport(const std::wstring &path,const VuStatus &s,const Snapshot *snapshot=nullptr);
+
+class Controller {
+    Channel channel;
+    Snapshot data{};
+    enum Phase { Idle, Measuring, Checking, Running, Paused } phase = Idle;
+    DWORD start=0, check=0, seq=0, process=0, retry=0, lastEye[2]{};
+    unsigned restoreW=0, restoreH=0;
+    bool calibrating=false;
+    int stable=0;
+    bool initial=true, connected=false, ownScale=false, conflict=false;
+    uint64_t stamp=0;
+    VuSettings sent{};
+    void Send(VuSettings next, bool force=false);
+    void Pause(PauseCause cause,const std::wstring &reason);
+    bool Restore();
+public:
+    const Snapshot &Tick(bool compare=false);
+    bool Close();
+};
+}

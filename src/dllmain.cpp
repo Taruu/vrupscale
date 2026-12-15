@@ -47,30 +47,25 @@ std::wstring LogPath()
     if (n > 0 && n < MAX_PATH * 2) return std::wstring(buf, n);
     n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH * 2);
     if (n > 0 && n < MAX_PATH * 2) {
-        std::wstring dir = std::wstring(buf, n) + L"\\vrupscale";
+        std::wstring dir = std::wstring(buf, n) + L"\\VRUpscaleNext";
         CreateDirectoryW(dir.c_str(), nullptr);
-        return dir + L"\\vrupscale.log";
+        return dir + L"\\compositor.log";
     }
-    return vu::g_dllDir + L"\\vrupscale.log";
+    return vu::g_dllDir + L"\\compositor.log";
 }
 
-// Settings: %LOCALAPPDATA%\vrupscale\vrupscale.ini, which the vrupscale app manages. A file next
-// to the DLL (older versions) is used until that one exists. Test runs (VRUPSCALE_FORCE) use the
-// file next to the DLL; VRUPSCALE_INI overrides both.
+// Production profiles arrive over the live channel. Only the harness reads a neighbouring INI.
 std::wstring SettingsPath(bool realCompositor)
 {
     wchar_t buf[MAX_PATH * 2];
     DWORD n = GetEnvironmentVariableW(L"VRUPSCALE_INI", buf, MAX_PATH * 2);
-    if (n > 0 && n < MAX_PATH * 2) return std::wstring(buf, n);
+    if (!realCompositor && n > 0 && n < MAX_PATH * 2) return std::wstring(buf, n);
     const std::wstring legacy = vu::g_dllDir + L"\\vrupscale.ini";
     if (!realCompositor) return legacy;
     n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH * 2);
-    if (n == 0 || n >= MAX_PATH * 2) return legacy;
-    const std::wstring local = std::wstring(buf, n) + L"\\vrupscale\\vrupscale.ini";
-    vu::g_iniPreferred = local;
-    if (GetFileAttributesW(local.c_str()) != INVALID_FILE_ATTRIBUTES) return local;
-    if (GetFileAttributesW(legacy.c_str()) != INVALID_FILE_ATTRIBUTES) return legacy;
-    return local;
+    if (!n || n >= MAX_PATH * 2) return L"";
+    return std::wstring(buf, n) + L"\\VRUpscaleNext\\compositor.ini";
+
 }
 
 void LogModules(bool force)
@@ -185,9 +180,11 @@ void Init(HMODULE self, bool dynamicLoad, bool realCompositor)
     HMODULE pinned = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                        (LPCWSTR)(void *)&Init, &pinned);
+    vu::g_testGaze = !realCompositor && _wcsicmp(ExeName().c_str(), L"selftest.exe") == 0;
     vu::g_dllDir = ModuleDir(self);
     vu::g_iniPath = SettingsPath(realCompositor);
     bool iniFound = vu::LoadConfig(vu::g_cfg);
+    if (realCompositor || EnvIsSet(L"VRUPSCALE_TEST_SCENE")) vu::g_cfg.enabled = false;
     if (!vu::g_cfg.active) return;   // master switch off: behave as a plain dxgi forwarder
 
     vu::g_logLevel = vu::g_cfg.logLevel;
@@ -197,10 +194,10 @@ void Init(HMODULE self, bool dynamicLoad, bool realCompositor)
     WideCharToMultiByte(CP_UTF8, 0, ExeName().c_str(), -1, exe, sizeof(exe), nullptr, nullptr);
     LOGI("==== vrupscale %s in %s (pid %lu, %s load) ====", VU_VERSION_STR, exe, GetCurrentProcessId(),
          dynamicLoad ? "dynamic" : "static");
-    LOGI("config: settings file %ls%s", vu::g_iniPath.c_str(), iniFound ? "" : " (missing: defaults)");
+    LOGI("config: settings %s", iniFound ? "loaded" : "missing, using defaults");
     vu::PrintConfig(vu::g_cfg);
     vu::UpscalerInit();
-    vu::ControlInit(realCompositor);
+    vu::ControlInit(realCompositor, realCompositor || EnvIsSet(L"VRUPSCALE_TEST_SCENE"));
     vu::ControlFileRead(vu::g_cfg);
     vu::ControlNoteState(vu::g_cfg);
 

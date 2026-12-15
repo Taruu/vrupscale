@@ -1,0 +1,26 @@
+PASS offline
+PASS stereo evidence required
+PASS trace evidence required
+PASS unexpected archive member
+PASS malformed trace
+PASS unknown status mode
+PASS no arbitrary fields
+PASS invalid dispatch
+PASS verified stereo
+PASS inconsistent sizes
+PASS missing eye
+PASS impossible patch
+PASS dropped telemetry
+PASS fallback conflict
+PASS require reduction
+PASS reduction snapshot required
+PASS bypass at export
+PASS impossible original
+PASS negative request
+PASS inverted percentiles
+PASS last observation
+PASS unrecognized cause
+PASS bounded patch
+PASS patch trace missing
+PASS no patch in snapshot
+PASS no local pass

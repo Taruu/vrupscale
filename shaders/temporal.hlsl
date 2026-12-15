@@ -121,6 +121,7 @@ cbuffer TParams : register(b0)
     uint4  Marks;      // gaze ring x, y | calibration cross x, y (content output px; 0xffffffff = none)
     float4 Tune3;      // localCheck (bits: 1 determined, 2 neighbours, 4 last frame), localAgree (L0 px), localAperture, 0
     uint4  Work;       // L4 pixels the pyramid is built over: x0, y0, x1, y1 (the region and Strides.w around it)
+    uint4  Visible;    // visible area within the padded work rectangle
     uint4  Sharp;      // the sharpening area: w, h (output px, centred on the region, at least its size), 0, 0
 };
 
@@ -144,6 +145,8 @@ uint2 UnpackOrg(uint v) { return uint2(v & 0xffffu, v >> 16); }
 #define TF_PRIME 16u   // FP: fill the block memory only
 #define TF_BILINEAR 32u   // OUT / OUTER / MARGIN: the spatial upscale outside the region is bilinear
 #define TF_MARGIN 64u     // DECIDE: MARGIN runs with every new frame, not only on repaints (after a resolution change)
+#define TF_PATCH 256u
+#define TF_CACHE 512u
 #define TF_SHARPOUT 128u  // OUT / OUTER: the sharpening area reaches past the region (RcasCon set)
 
 SamplerState LinearClamp : register(s0);
@@ -240,7 +243,19 @@ float3 InvX(float3 c)
 float Luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
 
 // =============================================================================================
-#if TPASS == TP_LUMA
+#if TPASS == 15
+// One previous R8 input. DECIDE suppresses this copy on repeats, even when the
+// output is repainted. Only the local pyramid consumes it after a window shift.
+Texture2DArray<float4> SourceInput : register(t0);
+RWTexture2DArray<unorm float> CachedInput : register(u0);
+[numthreads(8,8,1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if(any(id.xy >= Size01.xy)) return;
+    uint2 at = min(id.xy + SrcRect.xy, SrcRect.zw-1);
+    CachedInput[id] = Luma(saturate(InX(SourceInput.Load(int4(at, id.z+Misc.x, 0)).rgb)));
+}
+#elif TPASS == TP_LUMA
 
 Texture2DArray<float4>    Src : register(t0);
 RWTexture2DArray<float>   CurL1 : register(u0);
@@ -259,7 +274,11 @@ void main(uint3 gid : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_Grou
     int2 inMax = int2(Size01.xy) - 1;
     for (uint k = gi; k < LT * LT; k += 64) {
         int2 pc = clamp(base + int2(k % LT, k / LT), 0, inMax);
+#if RESTORE
+        sL[k] = Src.Load(int4(pc,z,0)).r;
+#else
         sL[k] = Luma(saturate(InX(Src.Load(int4(min(pc + int2(SrcRect.xy), int2(SrcRect.zw) - 1), z + Misc.x, 0)).rgb)));
+#endif
     }
     GroupMemoryBarrierWithGroupSync();
     // 4x4 binomial ([1 3 3 1] / 8 per axis), as in DOWN: L1 pixel x reads input 2x-1 .. 2x+2
@@ -362,8 +381,15 @@ void Decide(uint2 fp)
     bool stale = lk.z == 0 || lk.x != fp.x || lk.y != fp.y;
     bool writeOut = isNew || (Misc.y & TF_FORCE) != 0 || (stale && count > 0 && newest.x == fp.x && newest.y == fp.y);
     if (writeOut) Link.Store3(0, uint3(fp, 1u));
-    SetArgs(A_OUT1,   (writeOut && ncur == 1) ? G16(Region.zw) : z0);
-    SetArgs(A_OUT0,   (writeOut && ncur == 0) ? G16(Region.zw) : z0);
+    uint3 present = G16((Misc.y & TF_PATCH) ? DstRect.zw : Region.zw);
+    SetArgs(A_OUT1, (writeOut && ncur == 1) ? present : z0);
+    SetArgs(A_OUT0, (writeOut && ncur == 0) ? present : z0);
+    if (Misc.y & TF_CACHE) {
+        SetArgs(17, isNew ? G8(Size01.xy) : z0);
+        bool moved = isNew && !first && use != held;
+        [unroll] for (uint level=1; level<=4; ++level)
+            SetArgs(17+level, moved ? G8(WorkHi(level)-WorkLo(level)) : z0);
+    }
     OuterTiles ot = GetOuterTiles(UnpackOrg(use));
     uint on = OuterCount(ot);
     SetArgs(A_OUTER,  (writeOut && on > 0u) ? uint3(ot.tx, (on + ot.tx - 1u) / ot.tx, Misc.z) : z0);
@@ -580,6 +606,11 @@ void main(uint3 gid : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_Grou
     float2 c0 = (float2(p) + 0.5) * 16.0 - 0.5;
     float2 uv2 = ((c0 + 0.5) * 0.25) / float2(Size23.xy);
     float2 fp = FlowPrev.SampleLevel(LinearClamp, float3(uv2, z), 0).xy / 16.0;
+    if (Misc.y & TF_PATCH) {
+        float2 prior = float2(UnpackOrg(Ctrl.Load(8)));
+        float2 px = c0 * ScaleInfo.xy;
+        if (any(px < prior) || any(px >= prior + Region.zw)) fp=0;
+    }
     int2 pred = int2(round(clamp(fp, -8.0, 8.0)));                 // finite and bounded, whatever the texture holds
 
     const float lambda = Tune1.z;
@@ -779,6 +810,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     // The previous frame's pyramid exists around where its region was: where the region moved on
     // since (eye tracking), what LK found compares with an older frame; leave those cells out.
     float2 prevLo = float2(UnpackOrg(Ctrl.Load(8))) * ScaleInfo.zw, prevHi = prevLo + float2(Region.zw) * ScaleInfo.zw;
+    if (Misc.y & TF_CACHE) { prevLo=0; prevHi=float2(Size01.xy); }
     prevLo -= float(Strides.w) - 48.0;
     prevHi += float(Strides.w) - 48.0;
     if (gi < 6) gm[gi] = 0.0;
@@ -1189,12 +1221,19 @@ void Accumulate(int2 q, int2 i0, uint z, bool first, int2 org, int2 prevOrg)
     float wNew = max(exp(-dot(o, o) / (2.0 * Tune0.w * Tune0.w)), Tune1.x);
     float3 outC = cur;
     float outW = wNew;
+    float accepted=0.0, confidence=0.0;
 
     if (!first) {
         float4 fl = Flow2.SampleLevel(LinearClamp, float3((u + 0.5) * 0.25 / float2(Size23.xy), z), 0);
         // where this pixel was last frame, in the history's pixels (made at last frame's region)
         float2 qp = (float2(q - prevOrg) + 0.5) + fl.xy * ScaleInfo.xy;
-        if (all(qp >= 0.0) && all(qp <= float2(Region.zw))) {
+        // The global output coordinate already includes this frame's origin.
+        // Never clamp a previous filter footprint across a moving crop boundary.
+        float margin = (Misc.y & TF_PATCH) ? (SHARPHIST ? 3.0 : 2.0) : 0.0;
+        float2 localNow = float2(q - prevOrg) + 0.5;
+        bool overlap = !(Misc.y & TF_PATCH) || (all(localNow >= 0) && all(localNow < float2(Region.zw)));
+        confidence = saturate(fl.z);
+        if (overlap && all(qp >= margin) && all(qp <= float2(Region.zw)-margin)) {
             float4 h = SampleHistory(qp, z);
             float W = min(h.a, Tune0.x) * fl.z;     // flow confidence
             float3 mu = m1 * (1.0 / 9.0);
@@ -1213,7 +1252,12 @@ void Accumulate(int2 q, int2 i0, uint z, bool first, int2 org, int2 prevOrg)
             float a = wNew / (W + wNew);
             outC = lerp(FromYCoCg(hc), cur, a);
             outW = W + wNew;
+            accepted = 1.0-a;
         }
+    }
+    if (Tune3.w > 0) {
+        float v = Tune3.w == 1 ? accepted : Tune3.w == 2 ? 1-accepted : confidence;
+        outC = v.xxx;
     }
     HistOut[uint3(q - org, z)] = float4(outC, outW);
 }
@@ -1249,6 +1293,7 @@ RWTexture2DArray<float4> Proxy : register(u0);
 
 static uint gZ;
 
+#include "debug_grid.hlsl"
 #define TINT_CENTRE float3(1.0, 0.72, 1.0)
 #define TINT_OUTER  float3(0.72, 0.86, 1.0)
 
@@ -1258,6 +1303,8 @@ int2 RegionOrg() { return int2(UnpackOrg(Ctrl.Load(12))); }
 // the calibration cross (white on a dark outline) straight ahead.
 float3 Overlay(int2 g, float3 c)
 {
+    [branch] if (Misc.y & TF_TINT)
+        c = DebugGrid(float2(g), float2(Size4Out.zw), c);
     const float R = max(9.0, 0.013 * float(Size4Out.z));
     const float2 pc = float2(g) + 0.5;
     if (Marks.x != 0xffffffffu) {
@@ -1284,30 +1331,33 @@ float3 Overlay(int2 g, float3 c)
 float4 SpatialAt(float2 t, float2 org, float2 size)
 {
     float2 inv = 1.0 / float2(SrcRect.zw);
+    float4 result=0;
     if (Misc.y & TF_BILINEAR) {
         float4 b = Src.SampleLevel(LinearClamp, float3((clamp(t + 0.5, 0.5, size - 0.5) + org) * inv, gZ + Misc.x), 0);
-        return float4(saturate(InX(max(b.rgb, 0.0))), b.a);
+        result = float4(saturate(InX(max(b.rgb, 0.0))), b.a);
+    } else {
+        float2 tc = floor(t);
+        float2 f = t - tc;
+        float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+        float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+        float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+        float2 w3 = f * f * (-0.5 + 0.5 * f);
+        float2 w12 = w1 + w2;
+        float2 lo = 0.5, hi = size - 0.5;
+        float2 p0 = (clamp(tc - 0.5, lo, hi) + org) * inv;
+        float2 p3 = (clamp(tc + 2.5, lo, hi) + org) * inv;
+        float2 p12 = (clamp(tc + 0.5 + w2 / w12, lo, hi) + org) * inv;
+        float s = gZ + Misc.x;
+        float4 ctr = Src.SampleLevel(LinearClamp, float3(p12, s), 0);
+        float3 c = ctr.rgb * (w12.x * w12.y);
+        float ws = w12.x * w12.y;
+        c += Src.SampleLevel(LinearClamp, float3(p12.x, p0.y, s), 0).rgb * (w12.x * w0.y); ws += w12.x * w0.y;
+        c += Src.SampleLevel(LinearClamp, float3(p0.x, p12.y, s), 0).rgb * (w0.x * w12.y); ws += w0.x * w12.y;
+        c += Src.SampleLevel(LinearClamp, float3(p3.x, p12.y, s), 0).rgb * (w3.x * w12.y); ws += w3.x * w12.y;
+        c += Src.SampleLevel(LinearClamp, float3(p12.x, p3.y, s), 0).rgb * (w12.x * w3.y); ws += w12.x * w3.y;
+        result = float4(saturate(InX(max(c / ws, 0.0))), ctr.a);
     }
-    float2 tc = floor(t);
-    float2 f = t - tc;
-    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
-    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-    float2 w3 = f * f * (-0.5 + 0.5 * f);
-    float2 w12 = w1 + w2;
-    float2 lo = 0.5, hi = size - 0.5;
-    float2 p0 = (clamp(tc - 0.5, lo, hi) + org) * inv;
-    float2 p3 = (clamp(tc + 2.5, lo, hi) + org) * inv;
-    float2 p12 = (clamp(tc + 0.5 + w2 / w12, lo, hi) + org) * inv;
-    float s = gZ + Misc.x;
-    float4 ctr = Src.SampleLevel(LinearClamp, float3(p12, s), 0);
-    float3 c = ctr.rgb * (w12.x * w12.y);
-    float ws = w12.x * w12.y;
-    c += Src.SampleLevel(LinearClamp, float3(p12.x, p0.y, s), 0).rgb * (w12.x * w0.y); ws += w12.x * w0.y;
-    c += Src.SampleLevel(LinearClamp, float3(p0.x, p12.y, s), 0).rgb * (w0.x * w12.y); ws += w0.x * w12.y;
-    c += Src.SampleLevel(LinearClamp, float3(p3.x, p12.y, s), 0).rgb * (w3.x * w12.y); ws += w3.x * w12.y;
-    c += Src.SampleLevel(LinearClamp, float3(p12.x, p3.y, s), 0).rgb * (w12.x * w3.y); ws += w12.x * w3.y;
-    return float4(saturate(InX(max(c / ws, 0.0))), ctr.a);
+    return result;
 }
 
 // at content output pixel g
@@ -1348,8 +1398,8 @@ float RectWeight(int2 g, int2 org, int2 size)
 int4 SharpRect()
 {
     const int2 size = int2(Sharp.xy);
-    const int2 mid = RegionOrg() + int2(Region.zw) / 2;
-    return int4(clamp(mid - size / 2, int2(0, 0), int2(Size4Out.zw) - size), size);
+    const int2 mid = RegionOrg() + int2(Region.zw >> 1u);
+    return int4(clamp(mid - int2(Sharp.xy >> 1u), int2(0, 0), int2(Size4Out.zw) - size), size);
 }
 
 float SharpWeight(int2 g)
@@ -1384,7 +1434,7 @@ void Emit(uint2 gl)        // gl: the content output rectangle grown by the band
     if (any(G < 0) || any(G >= int2(DstRect.zw))) return;
     int2 g = G - int2(DstRect.xy);                                    // content output pixel
     if (any(g >= int2(Size4Out.zw) + B)) return;
-    float4 c;
+    float4 c=0;
     if (all(g >= 0) && all(g < int2(Size4Out.zw))) {
         const int2 org = RegionOrg();
         if (all(g >= org) && all(g < org + int2(Region.zw))) return;   // OUT's
@@ -1454,16 +1504,35 @@ float CentreWeight(uint2 g, int2 org)
 
 void Emit(uint2 p)                                                 // p: region pixel
 {
-    if (any(p >= Region.zw)) return;
     const int2 org = RegionOrg();
-    uint2 g = p + uint2(org);
+    float t=1;
+    uint2 g=0;
+    [branch] if (Misc.y & TF_PATCH) {
+        // One fully initialized proxy. Direct source sample outside, RCAS / history
+        // inside, feathered only on the inside of the visible edge.
+        if (any(p >= DstRect.zw)) return;
+        int2 content = int2(p)-int2(DstRect.xy);
+        int2 vis = clamp(int2(Visible.xy),org,org+int2(Region.zw)-int2(Visible.zw));
+        if (any(content < vis) || any(content >= vis+int2(Visible.zw))) {
+            float4 low = SpatialTex(int2(p));
+            if (Misc.y & TF_TINT) low.rgb *= TINT_OUTER;
+            Proxy[uint3(p,gZ+Misc.x)] = float4(OutX(Overlay(content,low.rgb)),low.a);
+            return;
+        }
+        g=uint2(content);
+        p=uint2(content-org);
+        t=RectWeight(content,vis,int2(Visible.zw));
+    } else {
+        if (any(p >= Region.zw)) return;
+        g=p+uint2(org);
+        t=CentreWeight(g,org);
+    }
 #if SHARPEN
     AF3 c;
     FsrRcasF(c.r, c.g, c.b, p, RcasCon);
 #else
     float3 c = Hist.Load(int4(p, gZ, 0)).rgb;
 #endif
-    float t = CentreWeight(g, org);
     float a;
     if (t < 1.0) {
         float4 sp = Spatial(g);

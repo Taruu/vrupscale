@@ -1,0 +1,7 @@
+PASS ZIP CRC, file set, licenses, x64, matching binaries and standard SDK isolation
+PASS foreign component with a matching product name is preserved
+PASS read-only preflight, foreign/staged proxies, running state, missing client and version mismatch
+PASS wrong architecture refusal, mock installation and removal with a damaged compositor
+PASS emergency removal uses the installed library and preserves other proxies
+PASS emergency script in private settings tree
+PASS extracted immediate and deferred suites

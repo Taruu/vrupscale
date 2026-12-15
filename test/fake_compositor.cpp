@@ -12,14 +12,13 @@
 #include <string>
 #include <vector>
 #include <algorithm>
-#include <algorithm>
 #include <stdlib.h>
 #include "../src/control_shared.h"
 
 struct DebugStats {
     LONG hooksInstalled, shadersReady, liveTexStates, liveViewEntries, upscales, psHookCalls, substitutions,
         rejects, sharedOpened, copiesMarked, deferredPending, liveStreams, temporalRuns, csHookCalls, drawHookCalls,
-        copyHookCalls, extraBodies, listsRecorded, listsReplayed;
+        copyHookCalls, extraBodies, listsRecorded, listsReplayed, resets, spatial, compositions, repeats;
 };
 typedef int (*PFN_GetStats)(void *, int);
 typedef void (*PFN_Reload)();
@@ -100,7 +99,12 @@ static bool Compile(pD3DCompile compile, const char *entry, const char *target, 
 static bool InitGfx(Gfx &g)
 {
     D3D_FEATURE_LEVEL fl;
+#if defined(VU_TEST_WARP)
+    // Separate CPU-rendered integration fixture. Never used for benchmark data.
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &g.dev, &fl, &g.ctx);
+#else
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &g.dev, &fl, &g.ctx);
+#endif
     if (FAILED(hr)) { printf("D3D11CreateDevice failed 0x%08lx\n", (unsigned long)hr); return false; }
     HMODULE dc = LoadLibraryA("d3dcompiler_47.dll");
     auto compile = dc ? (pD3DCompile)GetProcAddress(dc, "D3DCompile") : nullptr;
@@ -505,7 +509,64 @@ static VuShared *OpenTestChannel(HANDLE *map)
     return *map ? (VuShared *)MapViewOfFile(*map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(VuShared)) : nullptr;
 }
 
+static const wchar_t *PrivateGazeMap()
+{
+    static wchar_t name[128];
+    swprintf(name,128,L"Local\\VRUpscaleNext.gaze.test.%lu",GetCurrentProcessId());
+    return name;
+}
+
 #include "temporal_tests.inc"
+#include "benchmark.inc"
+
+// Create an independent D3D11 device on the same adapter. A device switch must
+// invalidate both histories even though the geometry and adapter IDs are unchanged.
+static void DeviceSwitch(Gfx &g, const std::vector<Image> &eyes, bool sharedOk)
+{
+    printf("[D3D11 device replacement]\n");
+    Gfx other;
+    bool ok=InitGfx(other);
+    CHECK(ok, "second D3D11 device");
+    if (!ok) return;
+    other.rc=other.ctx;
+    if(g.deferred) {
+        other.deferred=SUCCEEDED(other.dev->CreateDeferredContext(0,&other.rc)) && other.rc;
+        CHECK(other.deferred,"second device uses a deferred context");
+        if(!other.deferred) other.rc=other.ctx;
+    }
+    char ini[1024];
+    snprintf(ini,sizeof(ini),"%srequireShared=%d\n[upscale]\nenabled=1\nmode=hybrid\nupscaleFactor=1.30\n",kIniBase,int(sharedOk));
+    WriteIni(ini);
+    Settle(g);
+    auto draw=[&](Gfx &device) {
+        EyeTarget target;
+        EnsureEyeTarget(device,target,1560,1690);
+        auto *tex=MakeTexture(device,DXGI_FORMAT_R8G8B8A8_TYPELESS,eyes,sharedOk?D3D11_RESOURCE_MISC_SHARED:0);
+        if (!tex) { target.Release(); return false; }
+        auto before=Stats().temporalRuns;
+        for(int e=0;e<2;++e) {
+            auto *view=MakeView(device,tex,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,e);
+            if(view) DrawEye(device,target,view,e,nullptr,false);
+            SafeRelease(view);
+        }
+        SafeRelease(tex);
+        target.Release();
+        Settle(device);
+        return Stats().temporalRuns>before && device.dev->GetDeviceRemovedReason()==S_OK;
+    };
+    CHECK(draw(g),"first device processes Hybrid");
+    auto before=Stats().resets;
+    CHECK(draw(other) && Stats().resets>before,"switching devices resets stereo history");
+    before=Stats().resets;
+    CHECK(draw(g) && Stats().resets>before,"original device resumes with fresh history");
+    CHECK(!GetModuleHandleW(L"nvngx_dlss.dll") && !GetModuleHandleW(L"nvofapi64.dll") &&
+          !GetModuleHandleW(L"nvinfer.dll") && !GetModuleHandleW(L"nvinfer_10.dll"),
+          "standard suite did not load a DLSS, NVOFA or TensorRT runtime");
+    Settle(other);
+    if(other.deferred) SafeRelease(other.rc);
+    SafeRelease(other.vs); SafeRelease(other.ps); SafeRelease(other.load);
+    SafeRelease(other.point); SafeRelease(other.cb); SafeRelease(other.ctx); SafeRelease(other.dev);
+}
 
 int main(int argc, char **argv)
 {
@@ -585,6 +646,62 @@ int main(int argc, char **argv)
     }
     const char *reqShared = sharedOk ? "1" : "0";
 
+    auto CheckGrid = [&](ID3D11ShaderResourceView **eyeView) {
+        // The test uses 1200x1300 content. The box crosses the work region at Native.
+        for (const char *mode : {"fsr", "bilinear", "hybrid"}) {
+            snprintf(ini, sizeof(ini), "%srequireShared=%s\n[upscale]\nmode=%s\nupscaleFactor=1.00\nsharpness=0.3\ndebugTint=1\n[temporal]\ntemporalArea=0.30\n",
+                     kIniBase, reqShared, mode);
+            WriteIni(ini);
+            Pump(g);
+            Sleep(10);
+            for (int eye = 0; eye < 2; ++eye) {
+                Image grid = CompositorSample(g, eyeView[eye], W, H, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+                bool ok = true;
+                for (int sign : {-1, 1}) for (int axis : {0, 1}) {
+                    auto sample = [&](int delta) {
+                        return grid.at(W / 2 + (axis ? 0 : sign * delta), H / 2 + (axis ? sign * delta : 0));
+                    };
+                    const float *edge = sample(216), *bar = sample(72), *ink = sample(222);
+                    ok &= edge[0] > .95f && edge[1] > .95f && edge[2] < .05f &&
+                          bar[0] < .05f && bar[1] > .95f && bar[2] > .95f &&
+                          ink[0] < .05f && ink[1] < .05f && ink[2] < .05f;
+                }
+                CHECK(ok, "Native %s eye %d: yellow box, cyan grid and black outlines", mode, eye);
+                if (!eye && !strcmp(mode,"fsr")) {
+                    char path[MAX_PATH];
+                    snprintf(path, sizeof(path), "%s\\native_grid.ppm", outDir);
+                    SavePpm(grid, path);
+                }
+            }
+        }
+        snprintf(ini, sizeof(ini), "%srequireShared=%s\n[upscale]\nmode=fsr\nupscaleFactor=1.00\ndebugTint=0\n", kIniBase, reqShared);
+        WriteIni(ini);
+        Pump(g);
+        Sleep(10);
+        for (int eye = 0; eye < 2; ++eye) {
+            Image plain = CompositorSample(g, eyeView[eye], W, H, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+            const float *edge = plain.at(W/2 + 216, H/2), *bar = plain.at(W/2 + 72, H/2);
+            CHECK(!(edge[0] > .95f && edge[1] > .95f && edge[2] < .05f) &&
+                  !(bar[0] < .05f && bar[1] > .95f && bar[2] > .95f), "Tint off clears grid in eye %d", eye);
+        }
+    };
+    if (!strcmp(EnvStr("VRUPSCALE_TEST_ONLY"),"grid")) {
+        ID3D11ShaderResourceView *eyeView[2] = { MakeView(g, app, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 0),
+                                                 MakeView(g, app, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 1) };
+        CheckGrid(eyeView);
+        ClearAll(g);
+        SafeRelease(eyeView[0]); SafeRelease(eyeView[1]); SafeRelease(app);
+        Settle(g);
+        printf("RESULT: %d passed, %d failed (grid)\n", g_pass, g_fail);
+        return g_fail ? 1 : 0;
+    }
+    if (!strcmp(EnvStr("VRUPSCALE_TEST_ONLY"),"device")) {
+        DeviceSwitch(g,eyes,sharedOk);
+        SafeRelease(app);
+        printf("RESULT: %d passed, %d failed (device replacement)\n",g_pass,g_fail);
+        return g_fail?1:0;
+    }
+    if (EnvStr("VRUPSCALE_BENCH_SECONDS")[0]) return Benchmark(g,sharedOk);
     if (EnvStr("VRUPSCALE_TEST_PERF_ONLY")[0] == '1') {
         LoadDebugExports();
         char buf[16];
@@ -677,7 +794,31 @@ int main(int argc, char **argv)
         PFN_Hotkey serveHotkey = dxgiMod ? (PFN_Hotkey)GetProcAddress(dxgiMod, "VrUpscaleDebugHotkey") : nullptr;
         const std::string pressFile = std::string(dir) + "\\press";
         const bool pressFromFile = EnvStr("VRUPSCALE_TEST_SERVE_HOTKEYS")[0] == '1';
+        // A simulated game that honors automatic resolution changes. Only the test
+        // renderer sees this file, never the proxy or the production controller.
+        const std::string global = EnvStr("VRUPSCALE_TEST_SCALE_FILE");
+        const std::string oneEye=EnvStr("VRUPSCALE_TEST_ONE_EYE");
+        const std::string resizing=EnvStr("VRUPSCALE_TEST_RESIZE");
+        int curW=W, curH=H;
         while ((int32_t)(GetTickCount() - end) < 0) {
+            float scale=1.f;
+            if (!global.empty()) if (FILE *f=fopen(global.c_str(),"rb")) {
+                if (fscanf(f,"%f",&scale)!=1 || !(scale>=.2f && scale<=1.f)) scale=1;
+                fclose(f);
+            }
+            int targetW=(int)lround(W*sqrtf(scale)), targetH=(int)lround(H*sqrtf(scale));
+            if (!resizing.empty() && GetFileAttributesA(resizing.c_str())!=INVALID_FILE_ATTRIBUTES) {
+                targetW+=84; targetH+=96;
+            }
+            if (targetW!=curW || targetH!=curH) {
+                curW=targetW; curH=targetH;
+                SafeRelease(ev[0]); SafeRelease(ev[1]); SafeRelease(app);
+                app=MakeTexture(g,DXGI_FORMAT_R8G8B8A8_TYPELESS,
+                    {Quantize8(MakePattern(curW,curH,0,1)),Quantize8(MakePattern(curW,curH,1,1))},
+                    sharedOk?D3D11_RESOURCE_MISC_SHARED:0);
+                if (!app) return 2;
+                for(int eye=0;eye<2;++eye) ev[eye]=MakeView(g,app,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,eye);
+            }
             if (pressFromFile && serveHotkey) {
                 if (FILE *pf = fopen(pressFile.c_str(), "rb")) {
                     int idx = -1;
@@ -698,7 +839,8 @@ int main(int argc, char **argv)
                 g.ctx->UpdateSubresource(app, D3D11CalcSubresource(0, e, 1), &box, px, 64, 0);
             }
             DrawEye(g, tgt, ev[0], 0, nullptr, false);
-            DrawEye(g, tgt, ev[1], 1, nullptr, false);
+            if (oneEye.empty() || GetFileAttributesA(oneEye.c_str())==INVALID_FILE_ATTRIBUTES)
+                DrawEye(g, tgt, ev[1], 1, nullptr, false);
             CompositorSample(g, ovv, 64, 64, DXGI_FORMAT_R8G8B8A8_UNORM);
             g.ctx->Flush();
             Sleep(20);
@@ -1174,6 +1316,11 @@ int main(int argc, char **argv)
         int perfFrames = (n > 0 && n < sizeof(buf)) ? atoi(buf) : 60;
         RunPerfTest(g, reqShared, sharedOk, perfFrames);
     }
+
+    // Run after the temporal sequence, which needs a fresh history for its frame counters.
+    CheckGrid(eyeView);
+
+    DeviceSwitch(g,eyes,sharedOk);
 
     // ================= 9. lifetime: everything we allocated goes away with the app's objects
     printf("[lifetime]\n");

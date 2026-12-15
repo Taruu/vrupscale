@@ -1,0 +1,9 @@
+VRUpscale Next 0.7.0  |  Installation checks
+[OK]    Controller and proxy versions match.
+[OK]    OpenVR client library present.
+[OK]    SteamVR x64 compositor found.
+[OK]    SteamVR closed.
+[OK]    Controller closed.
+[OK]    No existing compositor proxy.
+[OK]    No pending resolution change.
+Installation checks passed. Verify the destination in Profiles.

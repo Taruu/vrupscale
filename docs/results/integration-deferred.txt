@@ -1,0 +1,87 @@
+PASS upstream JSON and OpenVR manifest tests
+PASS safe FSR 1 defaults
+PASS Info logging by default
+PASS Debug logging selectable
+PASS Hybrid, explicit override and patch invariant
+PASS validate the final area pair when reducing work before visible size
+PASS upstream Temporal preset and mode ID
+PASS Bilinear numeric compatibility
+PASS invalid file values fall back safely
+PASS invalid CLI input and path traversal rejected
+PASS invalid opt-in rejected, explicit values independent of CLI argument order
+PASS incompatible channel fails closed with no writes
+PASS foreign proxy refused by install and uninstall
+PASS invalid bundled profile update prevents installation
+PASS installed verified fork in mock tree
+PASS uninstalled only the fork
+PASS CLI inherits custom defaults for a new key and discards global opt-in
+PASS saved settings survive a change of defaults
+PASS offline restore preserves unrelated values and Auto
+PASS invalid journal retained, no blind overwrite
+PASS recover interrupted transaction phase 0
+PASS recover interrupted transaction phase 1
+PASS partial apply restored despite unavailable manual flag
+PASS unexpected Auto override during interrupted Custom request preserved
+PASS failed recovery stays pending
+PASS recovery retry restores both values
+PASS independent user override preserved
+PASS offline report removes unknown fields, malformed values and arbitrary headers
+PASS sanitized disconnected diagnostics STUB_DASHBOARD
+PASS sanitized disconnected diagnostics STUB_PROP_ERR
+PASS sanitized disconnected diagnostics STUB_MISSING_OVERLAY
+PASS sanitized disconnected diagnostics STUB_INIT_ERR
+PASS no controller starts in passthrough
+PASS no optional NVIDIA SDK or CUDA modules in the standard passthrough test process
+PASS excluded {'STUB_OVERLAY': '1'}
+PASS excluded {'STUB_DASHBOARD': '1'}
+PASS excluded {'STUB_OWNER': '12'}
+PASS excluded {'STUB_INTERNAL': '1'}
+PASS excluded {'STUB_PROP_ERR': '2'}
+PASS excluded {'STUB_PID': '0'}
+PASS partial setting write rolls back on the live controller
+PASS sanitized report distinguishes failed writes from rejected dimensions
+PASS journal created before automatic change
+PASS both eyes measured at the restored target
+PASS scale divided by factor squared
+PASS Hybrid uses Temporal
+PASS no optional NVIDIA SDK or CUDA modules in the standard Hybrid test process
+PASS numeric runtime and paired GPU timings
+PASS unknown game restores and passes through
+PASS missing SDK uses FSR 1
+PASS no optional NVIDIA SDK or CUDA modules in the standard DLSS-to-FSR-1 fallback test process
+PASS saved choice intact
+PASS trace expires
+PASS both-eye GPU timing counts a single spatial array dispatch
+PASS readable JSONL and valid ZIP CRCs
+PASS GPU-confirmed history update, memory and dispatch counts
+PASS spatial dispatch without temporal work
+PASS sanitized report
+PASS offline report review reads both eyes, processing and retained trace
+PASS second scene activates
+PASS lost heartbeat fails closed
+PASS next controller recovers after crash
+PASS per-game multiplier never written
+PASS ignored resolution request rolled back
+PASS unsupported game stays in passthrough
+PASS measured failure reported
+PASS last measured sizes retained in the report after automatic rollback
+PASS native profile leaves SteamVR alone
+PASS no compounding, both rounded dimensions restored at upscaleFactor=1.5
+PASS no compounding, both rounded dimensions restored at pixelPercent=50
+PASS no compounding, both rounded dimensions restored at pixelPercent=70
+PASS same-scale patch switch skips FXAA
+PASS temporal patch dispatches stay local, cache and composition run, no OUTER or FXAA
+PASS spatial patch has no history, flow, input cache, OUTER or FXAA
+PASS disable restores Auto
+PASS one missing eye prevents automatic reduction
+PASS both eyes resume after fresh opt-in
+PASS dynamic size drift invalidates verification and rolls back
+PASS fresh automatic session
+PASS live independent user override wins
+PASS manual mode remains usable after conflict
+PASS no optional NVIDIA SDK or CUDA modules in the standard bounded capture test process
+PASS bounded capture restores the original scale on exit
+PASS the integration server is executing deferred command lists
+PASS verified stereo and bounded trace after combined history reset
+PASS verified report contains no local path, identity or coordinates
+PASS independent reduction and local patch evidence in the exported ZIP

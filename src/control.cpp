@@ -1,7 +1,8 @@
 // Live control channel to the vrupscale app (see control_shared.h): applies settings the app
 // sends, runs its commands, and publishes what the upscaler is doing.
 #include "internal.h"
-#include "control_shared.h"
+#include "settings.h"
+#include <algorithm>
 
 #include <math.h>
 #include <stddef.h>
@@ -12,6 +13,21 @@ namespace vu {
 
 namespace {
 
+bool g_managed = false;
+DWORD g_traceStart = 0, g_traceLength = 0;
+int g_requested = kVuModeFsr;
+VuEye g_eyes[2]{};
+float g_samples[1024]{};
+uint32_t g_sampleCount = 0, g_pairCount = 0;
+float g_pairs[512]{};
+struct PendingPair { uint32_t id, mask; float ms; };
+PendingPair g_pending[16]{};
+void ClearSamples()
+{
+    g_sampleCount=g_pairCount=0;
+    memset(g_pending,0,sizeof(g_pending));
+}
+const DevState *g_adapter = nullptr;
 HANDLE g_map = nullptr;
 VuShared *g_sh = nullptr;
 int32_t g_lastSettingsSeq = 0;
@@ -69,14 +85,22 @@ void CopyW(wchar_t *dst, size_t n, const std::wstring &s)
     dst[k] = 0;
 }
 
-int32_t ModeToVu(Mode m) { return m == Mode::Fsr ? kVuModeFsr : (m == Mode::Bilinear ? kVuModeBilinear : kVuModeTemporal); }
-Mode ModeFromVu(int32_t m) { return m == kVuModeFsr ? Mode::Fsr : (m == kVuModeBilinear ? Mode::Bilinear : Mode::Temporal); }
-
 void ConfigToSettings(const Config &c, VuSettings &s)
 {
     memset(&s, 0, sizeof(s));
     s.enabled = c.enabled;
-    s.mode = ModeToVu(c.mode);
+    s.logLevel = c.logLevel;
+    s.mode = (int)c.mode;
+    s.patch = c.patch;
+    s.processingArea = c.processingArea;
+    s.debugView = c.debugView;
+    s.pixelPercent = c.pixelPercent;
+    s.scenePid = c.scenePid;
+    s.sceneTag = c.sceneTag;
+    s.targetW = c.targetW;
+    s.targetH = c.targetH;
+    s.refreshHz = c.refreshHz;
+    memcpy(s.runtime,c.runtime,sizeof(s.runtime));
     s.upscaleFactor = c.upscaleFactor;
     s.fastHistory = c.sharpHistory ? 0 : 1;
     s.bilinearEdges = c.bilinearEdges;
@@ -112,7 +136,18 @@ void ConfigToSettings(const Config &c, VuSettings &s)
 void SettingsToConfig(const VuSettings &s, Config &c)
 {
     c.enabled = s.enabled != 0;
-    c.mode = ModeFromVu(s.mode);
+    c.logLevel = s.logLevel;
+    c.mode = s.mode >= 0 && s.mode <= kVuModeHybrid ? (Mode)s.mode : Mode::Fsr;
+    c.patch = s.patch;
+    c.processingArea = s.processingArea;
+    c.debugView = s.debugView;
+    c.pixelPercent = s.pixelPercent;
+    c.scenePid = s.scenePid;
+    c.sceneTag = s.sceneTag;
+    c.targetW = s.targetW;
+    c.targetH = s.targetH;
+    c.refreshHz = s.refreshHz;
+    memcpy(c.runtime,s.runtime,sizeof(c.runtime));
     c.upscaleFactor = s.upscaleFactor;
     c.sharpHistory = s.fastHistory == 0;
     c.bilinearEdges = s.bilinearEdges != 0;
@@ -152,6 +187,45 @@ void Publish()
     st.pid = GetCurrentProcessId();
     st.tick = now;
     snprintf(st.version, sizeof(st.version), "%s", VU_VERSION_STR);
+    memcpy(st.eyes, g_eyes, sizeof(g_eyes));
+    st.drops = LogDrops();
+    st.resets = g_stats.resets;
+    st.temporal = g_stats.temporalRuns;
+    st.spatial = g_stats.spatial;
+    st.compositions = g_stats.compositions;
+    st.repeats = g_stats.repeats;
+    st.requestedMode = g_requested;
+    if (g_adapter) {
+        st.lostDecisions = g_adapter->traceLost;
+        st.vendor = g_adapter->vendor;
+        st.device = g_adapter->device;
+        snprintf(st.adapter, sizeof(st.adapter), "%s", g_adapter->adapter);
+        snprintf(st.driver, sizeof(st.driver), "%s", g_adapter->driver);
+    }
+    const char *why = !g_cfg.enabled ? "Passthrough" :
+        g_requested == kVuModeDlss && st.vendor && st.vendor != 0x10de ? "DLSS requires a supported NVIDIA adapter" :
+        g_requested > kVuModeHybrid ? "SDK backend unavailable in the standard build" : "";
+    snprintf(st.fallback, sizeof(st.fallback), "%s", why);
+    if (g_traceLength && now - g_traceStart < g_traceLength)
+        st.traceLeft = (g_traceLength - (now - g_traceStart) + 999) / 1000;
+    st.gpuSamples = std::min(g_sampleCount, 1024u);
+    st.median = st.p95 = st.p99 = -1;
+    if (st.gpuSamples) {
+        float v[1024];
+        std::copy_n(g_samples, st.gpuSamples, v);
+        std::sort(v, v+st.gpuSamples);
+        auto pct = [&](UINT p) { return v[(p * st.gpuSamples+99)/100-1]; };
+        st.median = pct(50); st.p95 = pct(95); st.p99 = pct(99);
+    }
+    st.pairSamples=std::min(g_pairCount,512u);
+    st.pairMedian=st.pairP95=st.pairP99=-1;
+    if (st.pairSamples) {
+        float v[512];
+        std::copy_n(g_pairs,st.pairSamples,v);
+        std::sort(v,v+st.pairSamples);
+        auto pct=[&](UINT p){ return v[(p*st.pairSamples+99)/100-1]; };
+        st.pairMedian=pct(50); st.pairP95=pct(95); st.pairP99=pct(99);
+    }
     st.hooksInstalled = g_stats.hooksInstalled;
     st.commandLists = ControlCommandLists();
     st.upscalesTotal = (uint32_t)g_stats.upscales;
@@ -179,6 +253,11 @@ void Publish()
         memcpy(g_rates, next, sizeof(RateRec) * nn);
         g_rateN = nn;
         g_rateTick = now;
+        if (g_cfg.logLevel >= 1)
+            LogMetric(false, "%lu,%u,%d,%d,%u,%u,%u,%u,%u,%u,%u,%.4f,%.4f,%.4f,%u,%u,%u",
+                now, g_cfg.sceneTag, g_requested, g_cfg.enabled ? (int)g_cfg.mode : -1,
+                st.eyes[0].w, st.eyes[0].h, st.eyes[1].w, st.eyes[1].h, st.spatial, st.temporal,
+                st.gpuSamples, st.median, st.p95, st.p99, st.compositions, st.resets, st.drops);
     } else if (g_sh) {
         st.streamCount = g_sh->status.streamCount;   // keep the last rates between refreshes
         memcpy(st.streams, (const void *)g_sh->status.streams, sizeof(st.streams));
@@ -200,6 +279,9 @@ void Publish()
     CopyW(st.iniPath, 260, IniPath());
     CopyW(st.logPath, 260, g_logPath);
     GazeFillStatus(st.gaze);
+    if (st.traceLeft)
+        LogMetric(true,R"({"type":"source","tick":%lu,"source":%d,"valid":%d,"age":%u,"fallback":%d})",
+                  now,st.gaze.source,st.gaze.live,st.gaze.ageMs,(int)(g_requested != (int)g_cfg.mode));
     SeqWrite(&g_sh->statusSeq, &g_sh->status, &st, sizeof(st));
 }
 
@@ -211,14 +293,62 @@ std::wstring ControlChannelName(bool realCompositor)
 {
     wchar_t buf[256];
     DWORD n = GetEnvironmentVariableW(L"VRUPSCALE_CONTROL", buf, 256);
-    if (n > 0 && n < 256) return std::wstring(buf, n);
+    if (!realCompositor && n > 0 && n < 256 && wcscmp(buf,VU_CONTROL_NAME)) return std::wstring(buf, n);
     if (realCompositor) return VU_CONTROL_NAME;
     // a forced (test) process must not take over the channel of a running SteamVR
     return std::wstring(VU_CONTROL_NAME) + L".test." + std::to_wstring(GetCurrentProcessId());
 }
 
-void ControlInit(bool realCompositor)
+bool ManagedScene() { return g_managed; }
+
+void NoteDevice(DevState *ds)
 {
+    if (g_adapter != ds) {
+        if (g_adapter) TemporalResetAll("device changed");
+        g_adapter = ds;
+        ClearSamples();
+        memset(g_eyes, 0, sizeof(g_eyes));
+    }
+}
+
+void NoteGpu(float ms, const QuerySet &q)
+{
+    if (q.gen != (uint32_t)g_cfgGen) return;
+    g_samples[g_sampleCount++ % 1024] = ms;
+    // Sum GPU work of two complementary timed eye draws, or use one timed stereo
+    // batch. Exclude time between draws, unmatched and ambiguous samples.
+    if (q.eyes && q.pair) {
+        auto &p=g_pending[q.pair%16];
+        if (p.id!=q.pair) p={q.pair,0,0};
+        if (!(p.mask&q.eyes)) {
+            p.mask|=q.eyes;
+            p.ms+=ms;
+            if (p.mask==3) g_pairs[g_pairCount++%512]=p.ms;
+        }
+    }
+    if (Tracing()) LogMetric(true, R"({"type":"gpu","pair":%u,"batch":%u,"ms":%.5f})",q.pair,q.batchId,ms);
+}
+
+void NoteEye(int side, UINT w, UINT h, UINT ow, UINT oh)
+{
+    if (side < 0 || side > 1) return;
+    auto &e = g_eyes[side];
+    e.w = w; e.h = h; e.outW = ow; e.outH = oh;
+    e.tick = GetTickCount(); ++e.frames;
+}
+
+void NoteRegion(int side, UINT w, UINT h, UINT pw, UINT ph)
+{
+    if (side < 0 || side > 1) return;
+    auto &e = g_eyes[side];
+    e.visibleW=w; e.visibleH=h; e.workW=pw; e.workH=ph;
+}
+
+bool Tracing() { return g_traceLength && GetTickCount() - g_traceStart < g_traceLength; }
+
+void ControlInit(bool realCompositor, bool managed)
+{
+    g_managed = managed;
     std::wstring name = ControlChannelName(realCompositor);
     const DWORD size = (DWORD)((sizeof(VuShared) + 4095) & ~4095u);
     g_map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, size, name.c_str());
@@ -234,8 +364,13 @@ void ControlInit(bool realCompositor)
         g_map = nullptr;
         return;
     }
-    if (!existed || g_sh->magic != kVuMagic || g_sh->layout != kVuLayout) {
-        if (existed) LOGI("control: replacing a channel with an older layout (update the app)");
+    if (existed && (g_sh->magic != kVuMagic || g_sh->layout != kVuLayout || g_sh->size != sizeof(VuShared))) {
+        LOGE("control layout mismatch. Passthrough.");
+        UnmapViewOfFile(g_sh);
+        g_sh = nullptr;
+        return;
+    }
+    if (!existed) {
         memset((void *)g_sh, 0, sizeof(VuShared));
     }
     // Settings and commands already sitting in the channel are from an earlier session: the
@@ -439,6 +574,14 @@ int ControlMergeFile(Config &file, const Config &cur, char *kept, size_t keptSiz
 void ControlTick()
 {
     if (!g_sh) return;
+    if (g_traceLength && !Tracing()) {
+        g_traceLength=0;
+        LogWrite(3,"Frame trace expired");
+    }
+    auto stale=[]() {
+        const DWORD pulse=g_sh->heartbeat;
+        return !pulse || GetTickCount()-pulse>2000;
+    };
     int32_t seq = g_sh->settingsSeq;
     if (!(seq & 1) && seq != g_lastSettingsSeq) {
         VuSettings s;
@@ -449,17 +592,45 @@ void ControlTick()
             AcquireSRWLockShared(&g_cfgLock);
             nc = g_cfg;
             ReleaseSRWLockShared(&g_cfgLock);
+            VuValidate(s);
+            if (g_managed && (!s.scenePid || !s.sceneTag || stale())) s.enabled = 0;
+            if (g_managed && (!s.enabled || s.automatic)) s.hotkeys = 0;
+            if (s.scenePid != nc.scenePid || s.sceneTag != nc.sceneTag || s.mode != g_requested ||
+                s.enabled != nc.enabled || VuFactor(s) != nc.upscaleFactor || s.patch!=nc.patch ||
+                s.temporalArea!=nc.temporalArea || s.gazeFollow!=nc.gazeFollow || s.gazeArea!=nc.gazeArea ||
+                s.processingArea!=nc.processingArea || s.sharpness!=nc.sharpness || s.fxaa!=nc.fxaa) {
+                memset(g_eyes, 0, sizeof(g_eyes));
+                ClearSamples();
+                AcquireSRWLockExclusive(&g_ctlLock);
+                g_texN = 0;
+                ReleaseSRWLockExclusive(&g_ctlLock);
+            }
+            if (s.scenePid!=nc.scenePid || s.sceneTag!=nc.sceneTag || g_requested!=s.mode)
+                LOGI("controller: profile %08x, SteamVR %s, %.1f Hz, requested %d, fallback %d",
+                    s.sceneTag,s.runtime[0]?s.runtime:"N/A",s.refreshHz,s.mode,(int)(s.mode>kVuModeHybrid));
+            g_requested = s.mode;
             SettingsToConfig(s, nc);
             SanitizeConfig(nc);
             ApplyConfig(nc, "the vrupscale app");
         }
+    }
+    if (g_managed && g_cfg.enabled && stale()) {
+        Config off = g_cfg;
+        off.enabled = off.hotkeys = false;
+        off.scenePid = off.sceneTag = 0;
+        ApplyConfig(off, "controller timeout");
     }
     int32_t cs = g_sh->commandSeq;
     if (cs != g_lastCmdSeq) {
         g_lastCmdSeq = cs;
         uint32_t cmd = g_sh->command;
         if (cmd == kVuCmdResetHistory) TemporalResetAll("requested by the vrupscale app");
-        else if (cmd == kVuCmdReloadIni) InterlockedExchange(&g_reloadRequested, 1);
+        else if (cmd == kVuCmdTrace) {
+            g_traceStart = GetTickCount();
+            g_traceLength = 1000u * std::min(600u, g_sh->traceSeconds);
+            LogWrite(3, "Frame trace requested for %lu ms", g_traceLength);
+        }
+        else if (!g_managed && cmd == kVuCmdReloadIni) InterlockedExchange(&g_reloadRequested, 1);
         else if (cmd == kVuCmdCalibrateGaze) GazeStartCalibration("the vrupscale app");
         else if (cmd == kVuCmdResolutionChanging) ContentHint("the vrupscale app");
     }

@@ -1,0 +1,25 @@
+PASS 245000 randomized placements, dead zone, bounds, undersized analysis rejection
+PASS 600 combinations, 432000 stereo frames, 25 excessive-reset fallbacks, drift, jumps, overlap and crop-vector signs
+Built check-geometry
+NGX API 0x00000015
+NGX API 0x00000015
+NGX API 0x00000015
+NGX API 0x00000015
+NGX API 0x00000015
+NGX API 0x00000015
+NGX API 0x00000015
+NGX API 0x00000015
+PASS NGX test double. Vendor gate, missing runtime, driver, availability, sizes, aliased histories, partial failure, paired parameters and cleanup.
+Built check-dlss
+PASS IPluginV3 contract with opaque CUDA stubs. Shape, type, clone, stereo, stream and error checks. No engine execution.
+Built check-trt
+SM5 pass 0 flags 5, 14268 bytes, 9 SRVs, 2 UAVs, 1 CBs
+SM5 pass 1 flags 5, 6032 bytes, 4 SRVs, 4 UAVs, 1 CBs
+SM5 pass 2 flags 5, 6300 bytes, 1 SRVs, 2 UAVs, 1 CBs
+SM5 pass 3 flags 5, 23360 bytes, 9 SRVs, 5 UAVs, 1 CBs
+SM5 pass 4 flags 37, 23248 bytes, 9 SRVs, 4 UAVs, 1 CBs
+SM5 pass 5 flags 5, 15140 bytes, 2 SRVs, 1 UAVs, 2 CBs
+SM5 pass 6 flags 5, 25684 bytes, 1 SRVs, 4 UAVs, 2 CBs
+SM5 pass 7 flags 5, 2256 bytes, 2 SRVs, 1 UAVs, 1 CBs
+SM5 pass 8 flags 5, 7812 bytes, 7 SRVs, 4 UAVs, 2 CBs
+Built check-fsr2

@@ -1,0 +1,16 @@
+python experimental/measure.py tensorrt --seconds 0 --frames 40 --repeats 1 --warmup 24 --score-every 1 --size 2160 --start-frame 0 --allow-fallback
+recipe {"allow_fallback":true,"cases":["inputs-tensorrt","fsr2-tensorrt"],"frames":40,"passes":false,"repeats":1,"score_every":1,"seconds":0,"size":2160,"start_frame":0,"suites":["tensorrt"],"warmup":24,"warp":false}
+runner 96fa69b7b6832d202b74c934be06829b4c0b0da3835118e07efe4f584db01c31
+cache.hlsl 7f25eaa610705f494d6d6d483648c1adfb1c5cd51a71ec302350d484832ecf7c
+compose.hlsl 075f8100471ce0868b479b1cc3ee54af73b3ad19d720205d672b715eb908a128
+depth_test.hlsl 27fc95acf1e91a12429401d0f6ac93aead499ef407f41f53a8657c3f72e8622d
+fsr2.exe f613e02be0db5b4bec0f4f813926011cb2513ccb5a226b75002e67d33be7a091
+inputs.exe 666523f7a387b1a3dcd12d1687eccf76ab88c242d962bf5a48637ed48fa751da
+interop.hlsl 7b688bf502123d5dec9304d5fae31371286a56ffd3ce12ac8edbfad8208d685b
+optical_flow.hlsl 3841d70cc23434e3086ad698e31f7a50a5f104ab40bca43e63dc1de48e618b44
+prepare.hlsl 8f5af5bea4e0cd3aa92ef810a9e292c19913abe71ed06ae23028ee84fac1fcf5
+scene.hlsl 8e3143d713bf33c4adede4580c842437e25405bba35aaa6712c89aaec5b65007
+score.hlsl 46bdc87a34e551726368c33bc89830740bb257cdaaabbc9302deeb124c9eb8f8
+shaders.bin 5d8a76cb21e1bd9cf7de9450bd67e7127a602445a185a1dc4632bfb3f1c3d717
+stereo.hlsl 49316022b60bc3aa1364ec91081e019eda714db1e0ae22f83a593853e4c81c98
+FSR2-shaders e28f4f6232855369873bf9a60396511050df480f4505e62e26ab5710afc85b7d

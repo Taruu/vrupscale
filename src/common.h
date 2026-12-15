@@ -15,7 +15,7 @@
 #include <vector>
 #include <utility>
 
-#define VU_VERSION_STR "0.6.7"
+#define VU_VERSION_STR "0.7.1"
 
 namespace vu {
 
@@ -45,12 +45,14 @@ private:
 
 // ---------------------------------------------------------------------------------------------
 // Logging
-extern volatile LONG g_logLevel;   // 0 = errors, 1 = info, 2 = verbose
+extern volatile LONG g_logLevel;   // 0 = errors, 1 = info, 2 = debug. Trace is timed separately.
 void LogOpen(const std::wstring &path);
 void ControlNoteEvent(int level, const char *line);   // control.cpp: recent events for the app
 void NoteHookCpu(LONGLONG qpcTicks);   // upscaler.cpp: time spent in a hook handler (stats)
 void LogWrite(int level, const char *fmt, ...) __attribute__((format(gnu_printf, 2, 3)));
 void LogFlush();
+uint32_t LogDrops();
+void LogMetric(bool trace, const char *fmt, ...) __attribute__((format(gnu_printf, 2, 3)));
 void LogFlushAtExit();
 
 #define LOGE(...) ::vu::LogWrite(0, __VA_ARGS__)
@@ -62,7 +64,8 @@ const char *FormatName(DXGI_FORMAT f);
 // ---------------------------------------------------------------------------------------------
 // Configuration (vrupscale.ini next to the DLL). Read/written only on the compositor render
 // thread after startup, except g_logLevel which is atomic.
-enum class Mode : int { Temporal = 0, Fsr = 1, Bilinear = 2 };
+enum class Mode : int { Temporal = 0, Fsr = 1, Bilinear = 2, Hybrid = 3 };
+inline bool IsTemporal(Mode m) { return m == Mode::Temporal || m == Mode::Hybrid; }
 const char *ModeName(Mode m);
 // [upscale] fxaa: FXAA on the game's picture before it is upscaled, or on the upscaled picture
 enum : int { kFxaaOff = 0, kFxaaBefore = 1, kFxaaAfter = 2 };
@@ -73,9 +76,15 @@ struct Size2 { int w, h; };
 struct Config {
     bool active = true;              // [general] active: master switch, read once at load
     bool enabled = true;             // runtime toggle (Ctrl+F1)
-    Mode mode = Mode::Temporal;      // temporal | fsr | bilinear
+    bool patch = false;
+    int debugView = 0, pixelPercent = 0;
+    float processingArea = .5f;
+    UINT scenePid = 0, sceneTag = 0, targetW = 0, targetH = 0;
+    float refreshHz = 0;
+    char runtime[40]{};
+    Mode mode = Mode::Fsr;      // temporal | fsr | bilinear
     float upscaleFactor = 1.3f;      // per-axis output/input ratio
-    float sharpness = 1.0f;          // 0 = RCAS off, 1 = max
+    float sharpness = .30f;          // 0 = RCAS off, 1 = max
     int fxaa = kFxaaOff;             // FXAA before the upscale, after it, or off (Ctrl+F9 cycles)
     int minWidth = 1000;
     int minHeight = 1000;
@@ -89,7 +98,7 @@ struct Config {
     float dedupeMs = 3.0f;           // re-upscale a texture at most once per this window
     bool tint = false;               // debug tint of processed output
     int logLevel = 1;
-    int statsIntervalSec = 10;
+    int statsIntervalSec = 1;
     bool hotkeys = true;
     bool gpuTiming = true;           // timestamp queries around our dispatches: the app's GPU figure and the
                                      // stats line's per-pass times of the temporal path
@@ -228,6 +237,7 @@ struct DebugStats {
     LONG extraBodies;     // context-method bodies hooked after the first installation
     LONG listsRecorded;   // temporal runs recorded into a command list
     LONG listsReplayed;   // temporal runs replayed from one
+    LONG resets, spatial, compositions, repeats;
 };
 extern DebugStats g_stats;
 

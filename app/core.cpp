@@ -1,4 +1,5 @@
 #include "core.h"
+#include "../src/settings.h"
 
 #include <shlobj.h>
 #include <tlhelp32.h>
@@ -48,17 +49,17 @@ std::wstring ExeDir()
     return p == std::wstring::npos ? L"." : s.substr(0, p);
 }
 
-std::wstring DataDir()
+std::wstring DataDir(bool ensure)
 {
     wchar_t buf[MAX_PATH * 2];
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH * 2);
-    std::wstring dir = (n > 0 && n < MAX_PATH * 2) ? std::wstring(buf, n) + L"\\vrupscale" : ExeDir();
-    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring dir = (n > 0 && n < MAX_PATH * 2) ? std::wstring(buf, n) + L"\\VRUpscaleNext" : ExeDir();
+    if (ensure) CreateDirectoryW(dir.c_str(), nullptr);
     return dir;
 }
 
-std::wstring DefaultSettingsPath() { return DataDir() + L"\\vrupscale.ini"; }
-std::wstring DefaultLogPath() { return DataDir() + L"\\vrupscale.log"; }
+std::wstring DefaultSettingsPath(bool ensure) { return DataDir(ensure) + L"\\vrupscale.ini"; }
+std::wstring DefaultLogPath() { return DataDir() + L"\\compositor.log"; }
 
 std::wstring PayloadPath()
 {
@@ -72,17 +73,12 @@ std::wstring PayloadPath()
 VuSettings DefaultSettings()
 {
     VuSettings s = {};
-    s.enabled = 1;
-    s.mode = kVuModeTemporal;
-    s.upscaleFactor = kVuScaleFactor[kVuScaleDefault];   // Ultra Quality
-    s.sharpness = 1.0f;
-    s.tint = 0;
+    VuPreset(s, kVuModeFsr);
+    s.automatic = 1;
+    s.logLevel = 1;
+    s.processingArea = .50f;
+    s.upscaleFactor = kVuScaleFactor[kVuScaleDefault];
     s.hotkeys = 1;
-    s.maxWeight = 1.0f;
-    s.localTrust = 1.0f;
-    s.residualTol = 1.5f;
-    s.fastHistory = 1;   // Sharp history off
-    s.bilinearEdges = 0;
     s.clipGamma = 1.25f;
     s.maxStreams = 4;
     s.temporalArea = 0.6f;
@@ -113,55 +109,32 @@ static std::wstring IniStr(const std::wstring &path, const wchar_t *sec, const w
 static void IniFloat(const std::wstring &p, const wchar_t *sec, const wchar_t *key, float &v)
 {
     std::wstring s = IniStr(p, sec, key);
-    if (!s.empty()) v = (float)wcstod(s.c_str(), nullptr);
+    wchar_t *end;
+    const auto value = wcstod(s.c_str(), &end);
+    if (!s.empty() && !*end) v = (float)value;
 }
 
 static void IniInt(const std::wstring &p, const wchar_t *sec, const wchar_t *key, int32_t &v)
 {
     std::wstring s = IniStr(p, sec, key);
-    if (!s.empty()) v = (int32_t)wcstol(s.c_str(), nullptr, 10);
+    wchar_t *end;
+    long value=wcstol(s.c_str(),&end,10);
+    if (!s.empty() && !*end) v=(int32_t)value;
 }
 
 static void IniBool(const std::wstring &p, const wchar_t *sec, const wchar_t *key, int32_t &v)
 {
     std::wstring s = IniStr(p, sec, key);
     if (s.empty()) return;
-    wchar_t c = towlower(s[0]);
-    v = (c == L'1' || c == L't' || c == L'y' || (c == L'o' && s.size() > 1 && towlower(s[1]) == L'n')) ? 1 : 0;
+    int value=VuBool(s.c_str());
+    if (value>=0) v=value;
 }
 
 // [upscale] fxaa: off, before (the upscale), after (it); 0, 1, 2 too
 static int32_t FxaaFromText(const std::wstring &v)
 {
-    const wchar_t c = v.empty() ? L'o' : towlower(v[0]);
-    return (c == L'b' || c == L'1') ? 1 : ((c == L'a' || c == L'2') ? 2 : 0);
-}
-
-static void Clamp(VuSettings &s)
-{
-    auto cl = [](float v, float lo, float hi) { return !(v == v) ? lo : (v < lo ? lo : (v > hi ? hi : v)); };
-    s.upscaleFactor = cl(s.upscaleFactor, 1.0f, 3.0f);
-    s.fastHistory = s.fastHistory ? 1 : 0;
-    s.bilinearEdges = s.bilinearEdges ? 1 : 0;
-    s.gazeFollow = s.gazeFollow ? 1 : 0;
-    s.gazeShow = s.gazeShow ? 1 : 0;
-    for (float &o : s.gazeOffset) o = cl(o, -1.0f, 1.0f);
-    for (float &p : s.eyeProj)
-        if (!(p == p) || p > 100.0f || p < -100.0f) p = 0.0f;
-    s.sharpness = cl(s.sharpness, 0.0f, 1.0f);
-    s.maxWeight = cl(s.maxWeight, 0.1f, 64.0f);
-    s.localTrust = cl(s.localTrust, 0.0f, 1.0f);
-    s.residualTol = cl(s.residualTol, 0.05f, 10.0f);
-    s.temporalArea = roundf(cl(s.temporalArea, 0.3f, 1.0f) * 100.0f) / 100.0f;
-    s.gazeArea = roundf(cl(s.gazeArea, 0.3f, 1.0f) * 100.0f) / 100.0f;
-    // the Sharpness area holds the area (its minimum)
-    s.sharpArea = std::max(s.temporalArea, roundf(cl(s.sharpArea, 0.3f, 1.0f) * 100.0f) / 100.0f);
-    s.gazeSharpArea = std::max(s.gazeArea, roundf(cl(s.gazeSharpArea, 0.3f, 1.0f) * 100.0f) / 100.0f);
-    s.upscaleFactor = roundf(s.upscaleFactor * 100.0f) / 100.0f;
-    if (s.mode < 0 || s.mode > 2) s.mode = kVuModeTemporal;
-    if (s.fxaa < 0 || s.fxaa > 2) s.fxaa = 0;
-    if (s.excludeCount < 0) s.excludeCount = 0;
-    if (s.excludeCount > (int32_t)kVuMaxExclude) s.excludeCount = kVuMaxExclude;
+    int fx=VuFxaa(v.c_str());
+    return fx<0 ? 0 : fx;
 }
 
 bool LoadSettings(const std::wstring &p, VuSettings &s, bool *adjusted)
@@ -171,10 +144,12 @@ bool LoadSettings(const std::wstring &p, VuSettings &s, bool *adjusted)
     if (!FileExists(p)) return false;
     IniBool(p, L"upscale", L"enabled", s.enabled);
     std::wstring mode = IniStr(p, L"upscale", L"mode");
-    if (!mode.empty()) {
-        wchar_t m = towlower(mode[0]);
-        s.mode = m == L'b' ? kVuModeBilinear : (m == L'f' ? kVuModeFsr : kVuModeTemporal);
-    }
+    VuPreset(s, VuParseMode(mode.c_str()));
+    IniBool(p, L"upscale", L"automatic", s.automatic);
+    IniBool(p, L"upscale", L"patch", s.patch);
+    IniInt(p, L"upscale", L"pixelPercent", s.pixelPercent);
+    IniInt(p, L"upscale", L"debugView", s.debugView);
+    IniFloat(p, L"eyes", L"processingArea", s.processingArea);
     IniFloat(p, L"upscale", L"upscaleFactor", s.upscaleFactor);
     IniFloat(p, L"upscale", L"sharpness", s.sharpness);
     IniFloat(p, L"upscale", L"sharpnessArea", s.sharpArea);
@@ -185,6 +160,7 @@ bool LoadSettings(const std::wstring &p, VuSettings &s, bool *adjusted)
         if (!fx.empty()) s.fxaa = FxaaFromText(fx);
     }
     IniBool(p, L"general", L"hotkeys", s.hotkeys);
+    IniInt(p, L"general", L"logLevel", s.logLevel);
     IniFloat(p, L"temporal", L"maxWeight", s.maxWeight);
     IniFloat(p, L"temporal", L"localTrust", s.localTrust);
     IniFloat(p, L"temporal", L"residualTol", s.residualTol);
@@ -224,31 +200,19 @@ bool LoadSettings(const std::wstring &p, VuSettings &s, bool *adjusted)
             s.exclude[s.excludeCount++] = ((uint32_t)w << 16) | (uint32_t)h;
         i = j + 1;
     }
-    Clamp(s);
-    // Ultra Performance (3x) was dropped in 0.4.7: the nearest preset left is Performance.
-    if (fabsf(s.upscaleFactor - 3.0f) < 0.005f) {
-        s.upscaleFactor = kVuScaleFactor[kVuScaleCount - 1];
-        if (adjusted) *adjusted = true;
-    }
-    // The factor slider (before 0.4.5) left values like 1.29 (its old default, for SteamVR at
-    // 60%): put those on the preset they were meant as. Factors further from any preset stay.
-    if (VuScalePreset(s.upscaleFactor) < 0)
-        for (int k = 0; k < kVuScaleCount; ++k)
-            if (fabsf(s.upscaleFactor - kVuScaleFactor[k]) < 0.021f) {
-                s.upscaleFactor = kVuScaleFactor[k];
-                if (adjusted) *adjusted = true;
-            }
+    VuValidate(s);
     return true;
 }
 
-bool SaveSettings(const std::wstring &p, const VuSettings &s)
+static bool WriteProfile(const std::wstring &p, VuSettings s)
 {
+    VuValidate(s);
     if (!FileExists(p)) {
         // a header for anyone opening the file; the keys follow
         HANDLE f = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (f != INVALID_HANDLE_VALUE) {
-            const char hdr[] = "; vrupscale settings. Managed by vrupscale.exe, which also changes them live while\r\n"
-                               "; SteamVR runs. Hand edits are fine too: SteamVR picks them up within a second.\r\n\r\n";
+            const char hdr[] = "; VRUpscale Next profile. Keep the controller open while playing.\r\n"
+                               "; Settings apply to this application only.\r\n\r\n";
             DWORD wr = 0;
             WriteFile(f, hdr, sizeof(hdr) - 1, &wr, nullptr);
             CloseHandle(f);
@@ -259,7 +223,19 @@ bool SaveSettings(const std::wstring &p, const VuSettings &s)
         ok = WritePrivateProfileStringW(sec, key, v.c_str(), p.c_str()) && ok;
     };
     put(L"upscale", L"enabled", s.enabled ? L"1" : L"0");
-    put(L"upscale", L"mode", s.mode == kVuModeFsr ? L"fsr" : (s.mode == kVuModeBilinear ? L"bilinear" : L"temporal"));
+    put(L"upscale", L"mode", VuNames[s.mode]);
+    put(L"upscale", L"automatic", s.automatic ? L"1" : L"0");
+    put(L"upscale", L"patch", s.patch ? L"1" : L"0");
+    put(L"upscale", L"pixelPercent", std::to_wstring(s.pixelPercent));
+    put(L"upscale", L"debugView", std::to_wstring(s.debugView));
+    put(L"eyes", L"processingArea", Fmt(L"%.2f", s.processingArea));
+    put(L"temporal", L"clipGamma", Fmt(L"%.2f", s.clipGamma));
+    put(L"temporal", L"maxStreams", std::to_wstring(s.maxStreams));
+    put(L"match", L"requireShared", s.requireShared ? L"1" : L"0");
+    put(L"match", L"minWidth", std::to_wstring(s.minWidth));
+    put(L"match", L"minHeight", std::to_wstring(s.minHeight));
+    put(L"match", L"minAspect", Fmt(L"%.3f", s.minAspect));
+    put(L"match", L"maxAspect", Fmt(L"%.3f", s.maxAspect));
     put(L"upscale", L"upscaleFactor", Fmt(L"%.2f", s.upscaleFactor));
     WritePrivateProfileStringW(L"upscale", L"targetHeight", nullptr, p.c_str());   // removed in 0.4.4
     put(L"upscale", L"sharpness", Fmt(L"%.2f", s.sharpness));
@@ -267,6 +243,7 @@ bool SaveSettings(const std::wstring &p, const VuSettings &s)
     put(L"upscale", L"gazeSharpnessArea", Fmt(L"%.2f", s.gazeSharpArea));
     put(L"upscale", L"debugTint", s.tint ? L"1" : L"0");
     put(L"upscale", L"fxaa", s.fxaa == 1 ? L"before" : (s.fxaa == 2 ? L"after" : L"off"));
+    put(L"general", L"logLevel", std::to_wstring(s.logLevel));
     put(L"general", L"hotkeys", s.hotkeys ? L"1" : L"0");
     put(L"temporal", L"maxWeight", Fmt(L"%.2f", s.maxWeight));
     put(L"temporal", L"localTrust", Fmt(L"%.2f", s.localTrust));
@@ -295,10 +272,21 @@ bool SaveSettings(const std::wstring &p, const VuSettings &s)
     return ok;
 }
 
+bool SaveSettings(const std::wstring &p, const VuSettings &s)
+{
+    if (p.empty()) return false;
+    const auto tmp = p + Fmt(L".%lu.%lu.tmp", GetCurrentProcessId(), GetCurrentThreadId());
+    if (FileExists(p) && !CopyFileW(p.c_str(), tmp.c_str(), FALSE)) return false;
+    if (WriteProfile(tmp, s) && MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    DeleteFileW(tmp.c_str());
+    return false;
+}
+
 bool SameSettings(const VuSettings &a, const VuSettings &b)
 {
     auto feq = [](float x, float y) { return fabsf(x - y) < 0.004f; };
-    if (a.enabled != b.enabled || a.mode != b.mode || !feq(a.upscaleFactor, b.upscaleFactor) ||
+    if (a.logLevel!=b.logLevel || a.automatic != b.automatic || a.patch != b.patch || a.pixelPercent != b.pixelPercent ||
+        a.debugView != b.debugView || !feq(a.processingArea, b.processingArea) || a.enabled != b.enabled || a.mode != b.mode || !feq(a.upscaleFactor, b.upscaleFactor) ||
         a.fastHistory != b.fastHistory || a.bilinearEdges != b.bilinearEdges || a.gazeFollow != b.gazeFollow ||
         a.gazeShow != b.gazeShow || fabsf(a.gazeOffset[0] - b.gazeOffset[0]) > 0.0002f ||
         fabsf(a.gazeOffset[1] - b.gazeOffset[1]) > 0.0002f ||
@@ -318,19 +306,38 @@ bool SameSettings(const VuSettings &a, const VuSettings &b)
 
 const wchar_t *ModeLabel(int mode)
 {
-    return mode == kVuModeFsr ? L"fsr" : (mode == kVuModeBilinear ? L"bilinear" : L"temporal");
+    return VuNames[mode >= 0 && mode <= kVuModeDlss ? mode : kVuModeFsr];
+
 }
 
 bool SetSettingByName(VuSettings &s, const std::wstring &key, const std::wstring &v)
 {
-    const float f = (float)wcstod(v.c_str(), nullptr);
-    const bool b = !v.empty() && (v[0] == L'1' || towlower(v[0]) == L't' || towlower(v[0]) == L'y' ||
-                                  (towlower(v[0]) == L'o' && v.size() > 1 && towlower(v[1]) == L'n'));
-    if (key == L"enabled") s.enabled = b;
-    else if (key == L"mode") {
-        wchar_t m = v.empty() ? L't' : towlower(v[0]);
-        s.mode = m == L'b' ? kVuModeBilinear : (m == L'f' ? kVuModeFsr : kVuModeTemporal);
-    } else if (key == L"upscaleFactor") s.upscaleFactor = f;
+    wchar_t *end;
+    const float f = (float)wcstod(v.c_str(), &end);
+    const int b=VuBool(v.c_str());
+    if (b<0 && (key==L"enabled" || key==L"automatic" || key==L"patch" || key==L"sharpHistory" ||
+        key==L"bilinearEdges" || key==L"followGaze" || key==L"showGaze" || key==L"debugTint" ||
+        key==L"tint" || key==L"hotkeys")) return false;
+    if (key==L"fxaa" && VuFxaa(v.c_str())<0) return false;
+    if (key == L"mode") {
+        int m = VuParseMode(v.c_str());
+        if (m < 0) return false;
+        if (m != s.mode) VuPreset(s, m);
+    } else if (key == L"enabled") s.enabled = b;
+    else if (key == L"automatic") s.automatic = b;
+    else if (key == L"logLevel") {
+        if (!_wcsicmp(v.c_str(),L"error") || v==L"0") s.logLevel=0;
+        else if (!_wcsicmp(v.c_str(),L"info") || v==L"1") s.logLevel=1;
+        else if (!_wcsicmp(v.c_str(),L"debug") || v==L"2") s.logLevel=2;
+        else return false;
+    }
+    else if (key == L"patch") s.patch = b;
+    else if (key == L"processingArea") s.processingArea = f;
+    else if (key == L"debugView" || key == L"pixelPercent") {
+        if (v.empty() || !isfinite(f) || *end || f < 0 || f > 100 || truncf(f) != f ||
+            (key==L"pixelPercent" ? f>0 && f<12 : f>3)) return false;
+        (key == L"debugView" ? s.debugView : s.pixelPercent) = (int)f;
+    } else if (key == L"upscaleFactor") { s.upscaleFactor = f; s.pixelPercent = 0; }
     else if (key == L"sharpHistory") s.fastHistory = b ? 0 : 1;
     else if (key == L"bilinearEdges") s.bilinearEdges = b;
     else if (key == L"followGaze") s.gazeFollow = b;
@@ -360,7 +367,10 @@ bool SetSettingByName(VuSettings &s, const std::wstring &key, const std::wstring
             a = z + 1;
         }
     } else return false;
-    Clamp(s);
+    if (key == L"upscaleFactor" || key == L"sharpness" || key == L"maxWeight" || key == L"localTrust" ||
+        key == L"residualTol" || key == L"offsetX" || key == L"offsetY" || key.find(L"Area") != std::wstring::npos)
+        if (*end || v.empty() || !isfinite(f)) return false;
+    // Validate dependent areas together after all CLI assignments.
     return true;
 }
 
@@ -381,6 +391,32 @@ void WriteAppString(const wchar_t *key, const std::wstring &v)
 bool IsSteamVRRoot(const std::wstring &root)
 {
     return !root.empty() && FileExists(root + L"\\bin\\win64\\vrcompositor.exe");
+}
+
+// Check architecture without loading code. A damaged compositor must still
+// be eligible for removal of a proxy previously installed by this fork.
+bool IsX64Image(const std::wstring &path,bool dll)
+{
+    HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                         nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(f==INVALID_HANDLE_VALUE) return false;
+    auto read=[&](void *p,DWORD n) {
+        DWORD got=0;
+        return ReadFile(f,p,n,&got,nullptr) && got==n;
+    };
+    IMAGE_DOS_HEADER dos{};
+    IMAGE_NT_HEADERS64 nt{};
+    LARGE_INTEGER offset{};
+    bool ok=read(&dos,sizeof(dos)) && dos.e_magic==IMAGE_DOS_SIGNATURE && dos.e_lfanew>=LONG(sizeof(dos));
+    offset.QuadPart=dos.e_lfanew;
+    ok=ok && SetFilePointerEx(f,offset,nullptr,FILE_BEGIN) && read(&nt,sizeof(nt)) &&
+        nt.Signature==IMAGE_NT_SIGNATURE && nt.FileHeader.Machine==IMAGE_FILE_MACHINE_AMD64 &&
+        nt.FileHeader.SizeOfOptionalHeader==sizeof(nt.OptionalHeader) && nt.FileHeader.NumberOfSections &&
+        nt.OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
+        (nt.FileHeader.Characteristics&IMAGE_FILE_EXECUTABLE_IMAGE) &&
+        bool(nt.FileHeader.Characteristics&IMAGE_FILE_DLL)==dll;
+    CloseHandle(f);
+    return ok;
 }
 
 static std::string ReadFileA(const std::wstring &p)
@@ -481,42 +517,21 @@ bool IsSteamVRRunning()
     DWORD fn = GetEnvironmentVariableW(L"VRUPSCALE_TEST_STEAMVR_FLAG", flag, MAX_PATH);
     if (fn > 0 && fn < MAX_PATH) return GetFileAttributesW(flag) != INVALID_FILE_ATTRIBUTES;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return false;
+    // If enumeration fails, forbid offline installation and settings edits.
+    if (snap == INVALID_HANDLE_VALUE) return true;
     PROCESSENTRY32W pe = { sizeof(pe) };
-    bool running = false;
-    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+    BOOL ok=Process32FirstW(snap, &pe);
+    bool running = !ok;
+    for (; ok; ok = Process32NextW(snap, &pe)) {
         if (_wcsicmp(pe.szExeFile, L"vrcompositor.exe") == 0 || _wcsicmp(pe.szExeFile, L"vrserver.exe") == 0 ||
             _wcsicmp(pe.szExeFile, L"vrmonitor.exe") == 0) {
             running = true;
             break;
         }
     }
+    if (!ok && GetLastError()!=ERROR_NO_MORE_FILES) running=true;
     CloseHandle(snap);
     return running;
-}
-
-// Reads a string from a PE file's version resource by scanning for its UTF-16 key (the
-// resource stores "Key\0", padding, then "Value\0"). Works the same everywhere, whatever the
-// loader does with a file called dxgi.dll.
-static std::wstring RawVersionString(const std::string &file, const wchar_t *key)
-{
-    std::string pat;
-    for (const wchar_t *k = key; *k; ++k) {
-        pat += (char)(*k & 0xff);
-        pat += (char)(*k >> 8);
-    }
-    pat += std::string(2, '\0');
-    size_t at = file.find(pat);
-    if (at == std::string::npos) return L"";
-    size_t i = at + pat.size();
-    while (i + 1 < file.size() && file[i] == 0 && file[i + 1] == 0) i += 2;
-    std::wstring v;
-    for (; i + 1 < file.size() && v.size() < 64; i += 2) {
-        wchar_t c = (wchar_t)((unsigned char)file[i] | ((unsigned char)file[i + 1] << 8));
-        if (!c) break;
-        v += c;
-    }
-    return v;
 }
 
 DllInfo GetDllInfo(const std::wstring &path)
@@ -524,16 +539,6 @@ DllInfo GetDllInfo(const std::wstring &path)
     DllInfo info;
     info.present = FileExists(path);
     if (!info.present) return info;
-    {
-        std::string raw = ReadFileA(path);
-        std::wstring product = RawVersionString(raw, L"ProductName");
-        if (product == L"vrupscale") {
-            info.product = product;
-            info.version = RawVersionString(raw, L"ProductVersion");
-            info.ours = true;
-            return info;
-        }
-    }
     DWORD dummy = 0;
     DWORD size = GetFileVersionInfoSizeW(path.c_str(), &dummy);
     if (!size) return info;
@@ -547,56 +552,59 @@ DllInfo GetDllInfo(const std::wstring &path)
     wchar_t *v = nullptr;
     if (VerQueryValueW(data.data(), (block + L"ProductName").c_str(), (void **)&v, &len) && v) info.product = v;
     if (VerQueryValueW(data.data(), (block + L"ProductVersion").c_str(), (void **)&v, &len) && v) info.version = v;
-    info.ours = info.product == L"vrupscale";
+    info.ours = info.product == L"VRUpscaleNext" && IsX64Image(path,true) &&
+        VerQueryValueW(data.data(),(block+L"InternalName").c_str(),(void **)&v,&len) && v && !wcscmp(v,L"VRUpscaleNext") &&
+        VerQueryValueW(data.data(),(block+L"OriginalFilename").c_str(),(void **)&v,&len) && v && !_wcsicmp(v,L"dxgi.dll");
     return info;
 }
 
 std::wstring InstalledDllPath(const std::wstring &root) { return root + L"\\bin\\win64\\dxgi.dll"; }
-std::wstring LegacyIniPath(const std::wstring &root) { return root + L"\\bin\\win64\\vrupscale.ini"; }
-
-bool MigrateLegacySettings(const std::wstring &root)
-{
-    std::wstring legacy = LegacyIniPath(root);
-    if (root.empty() || !FileExists(legacy) || FileExists(g_settingsPath)) return false;
-    return CopyFileW(legacy.c_str(), g_settingsPath.c_str(), TRUE) != 0;
-}
-
-InstallResult Install(const std::wstring &root, bool force, std::wstring &msg)
+InstallResult Install(const std::wstring &root, std::wstring &msg)
 {
     if (IsSteamVRRunning()) {
         msg = L"SteamVR is running. Close it completely (all its windows), then try again.";
         return InstallResult::SteamVRRunning;
     }
+    if (!IsX64Image(root+L"\\bin\\win64\\vrcompositor.exe",false)) {
+        msg = L"SteamVR compositor is missing or is not a readable x64 executable.";
+        return InstallResult::Failed;
+    }
     std::wstring src = PayloadPath();
-    if (!FileExists(src)) {
-        msg = L"payload\\dxgi.dll is missing next to vrupscale.exe. Extract the whole zip and run it from there.";
+    const auto payload = GetDllInfo(src);
+    if (!payload.ours || payload.version != Widen(VU_APP_VERSION)) {
+        msg = L"The matching proxy is missing or has the wrong version. Extract the complete ZIP again.";
         return InstallResult::NoPayload;
     }
     std::wstring dst = InstalledDllPath(root);
     DllInfo cur = GetDllInfo(dst);
     if (cur.present && !cur.ours) {
-        if (!force) {
-            msg = Fmt(L"SteamVR already has a dxgi.dll from another tool (%s).",
-                      cur.product.empty() ? L"unknown" : cur.product.c_str());
-            return InstallResult::ForeignDll;
-        }
-        std::wstring bak = dst + L".vrupscale-backup";
-        if (!CopyFileW(dst.c_str(), bak.c_str(), FALSE)) {
-            DWORD e = GetLastError();
-            msg = Fmt(L"Could not back up the existing dxgi.dll (error %lu).", e);
-            return e == ERROR_ACCESS_DENIED ? InstallResult::AccessDenied : InstallResult::Failed;
-        }
+        msg = L"Another tool owns dxgi.dll. Remove it with its own installer first.";
+        return InstallResult::ForeignDll;
     }
-    if (!CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
+    const auto temp = dst + L".VRUpscaleNext.new";
+    if (!CopyFileW(src.c_str(), temp.c_str(), TRUE)) {
+        msg = L"Could not stage the new proxy. Check folder permissions.";
+        return InstallResult::Failed;
+    }
+    if (!MoveFileExW(temp.c_str(), dst.c_str(), (cur.ours ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH)) {
         DWORD e = GetLastError();
-        msg = Fmt(L"Could not write %s (error %lu).", dst.c_str(), e);
+        DeleteFileW(temp.c_str());
+        msg = Fmt(L"Could not install the proxy (error %lu).", e);
         return e == ERROR_ACCESS_DENIED ? InstallResult::AccessDenied : InstallResult::Failed;
     }
-    // Settings now live with the app; an old file next to the DLL would only confuse.
-    std::wstring legacy = LegacyIniPath(root);
-    if (FileExists(legacy)) DeleteFileW(legacy.c_str());
     DllInfo now = GetDllInfo(dst);
-    msg = Fmt(L"Installed vrupscale %s into SteamVR. Start SteamVR to use it.", now.version.c_str());
+    if (!now.ours || now.version != payload.version) {
+        msg = L"Could not verify the installed proxy. Keep SteamVR closed and check the installation.";
+        return InstallResult::Failed;
+    }
+    // Keep an explicit library selection for future checks and emergency removal.
+    // Always use the controller's real preference store, never a --settings profile.
+    const auto settings=DefaultSettingsPath();
+    if (!WritePrivateProfileStringW(L"app",L"steamvrPath",root.c_str(),settings.c_str())) {
+        msg=L"Installed. Could not remember this folder. Use --steamvr for removal.";
+        return InstallResult::Ok;
+    }
+    msg = Fmt(L"Installed VRUpscale Next %s into SteamVR. Start SteamVR to use it.", now.version.c_str());
     return InstallResult::Ok;
 }
 
@@ -607,22 +615,24 @@ InstallResult Uninstall(const std::wstring &root, std::wstring &msg)
         return InstallResult::SteamVRRunning;
     }
     std::wstring dst = InstalledDllPath(root);
-    std::wstring bak = dst + L".vrupscale-backup";
     DllInfo cur = GetDllInfo(dst);
     if (cur.present && !cur.ours) {
-        msg = L"The dxgi.dll in SteamVR is not vrupscale's; left it alone.";
+        msg = L"Another tool owns dxgi.dll. Left it in place.";
         return InstallResult::ForeignDll;
+    }
+    if (!cur.present) {
+        const DWORD attr=GetFileAttributesW(dst.c_str());
+        if (attr!=INVALID_FILE_ATTRIBUTES || GetLastError()!=ERROR_FILE_NOT_FOUND) {
+            msg=L"Could not verify the proxy path. Left it untouched.";
+            return InstallResult::Failed;
+        }
     }
     if (cur.present && !DeleteFileW(dst.c_str())) {
         DWORD e = GetLastError();
         msg = Fmt(L"Could not remove %s (error %lu).", dst.c_str(), e);
         return e == ERROR_ACCESS_DENIED ? InstallResult::AccessDenied : InstallResult::Failed;
     }
-    bool restored = false;
-    if (FileExists(bak)) restored = MoveFileW(bak.c_str(), dst.c_str()) != 0;
-    std::wstring legacy = LegacyIniPath(root);
-    if (FileExists(legacy)) DeleteFileW(legacy.c_str());
-    msg = restored ? L"Removed vrupscale and put back the dxgi.dll it had replaced." : L"Removed vrupscale from SteamVR.";
+    msg = L"VRUpscale Next removed from SteamVR.";
     return InstallResult::Ok;
 }
 
@@ -635,7 +645,7 @@ bool Channel::Open()
     map_ = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, g_channelName.c_str());
     if (!map_) return false;
     sh_ = (VuShared *)MapViewOfFile(map_, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(VuShared));
-    if (!sh_ || sh_->magic != kVuMagic || sh_->layout != kVuLayout) {
+    if (!sh_ || sh_->magic != kVuMagic || sh_->layout != kVuLayout || sh_->size != sizeof(VuShared)) {
         mismatch_ = sh_ != nullptr && sh_->magic == kVuMagic;
         Close();
         return false;
@@ -663,7 +673,15 @@ bool Channel::ReadStatus(VuStatus &st) const
         MemoryBarrier();
         memcpy(&st, (const void *)&sh_->status, sizeof(st));
         MemoryBarrier();
-        if (sh_->statusSeq == a) return st.pid != 0;
+        if (sh_->statusSeq == a) {
+            if (st.streamCount>kVuMaxStreams || st.texCount>kVuMaxTex ||
+                st.current.mode<0 || st.current.mode>kVuModeDlss ||
+                st.current.excludeCount<0 || st.current.excludeCount>(int)kVuMaxExclude) return false;
+            st.version[sizeof(st.version)-1]=st.adapter[sizeof(st.adapter)-1]=st.driver[sizeof(st.driver)-1]=0;
+            st.fallback[sizeof(st.fallback)-1]=st.gaze.calMessage[sizeof(st.gaze.calMessage)-1]=0;
+            st.current.runtime[sizeof(st.current.runtime)-1]=0;
+            return st.pid!=0;
+        }
     }
     return false;
 }
@@ -678,9 +696,15 @@ int32_t Channel::SendSettings(const VuSettings &s)
     return (int32_t)InterlockedIncrement((volatile LONG *)&sh_->settingsSeq);
 }
 
-void Channel::SendCommand(uint32_t cmd)
+void Channel::Pulse()
+{
+    if (sh_) InterlockedExchange((volatile LONG *)&sh_->heartbeat, GetTickCount());
+}
+
+void Channel::SendCommand(uint32_t cmd, uint32_t seconds)
 {
     if (!sh_) return;
+    sh_->traceSeconds = seconds;
     sh_->command = cmd;
     MemoryBarrier();
     InterlockedIncrement((volatile LONG *)&sh_->commandSeq);

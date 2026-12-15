@@ -8,17 +8,17 @@
 
 #include <stdint.h>
 
-#define VU_CONTROL_NAME L"Local\\vrupscale.control.v1"
+#define VU_CONTROL_NAME L"Local\\VRUpscaleNext.control.v7"
 
-enum : uint32_t { kVuMagic = 0x31505556u /* "VUP1" */, kVuLayout = 4, kVuMaxTex = 16, kVuMaxStreams = 6,
+enum : uint32_t { kVuMagic = 0x31505556u /* "VUP1" */, kVuLayout = 7, kVuMaxTex = 16, kVuMaxStreams = 6,
                   kVuMaxExclude = 16, kVuEvents = 8 };
 
-enum : int32_t { kVuModeTemporal = 0, kVuModeFsr = 1, kVuModeBilinear = 2 };
+enum : int32_t { kVuModeTemporal = 0, kVuModeFsr = 1, kVuModeBilinear = 2, kVuModeHybrid = 3, kVuModeFsr2 = 4, kVuModeDlss = 5 };
 // kVuCmdResolutionChanging (since 0.5.0; an older DLL ignores it): the app is changing the game's
 // render resolution (SteamVR's resolution) right now, so the DLL looks for the new picture size
 // quickly for a few seconds. Sent as the change starts and again when SteamVR took it.
 enum : uint32_t { kVuCmdNone = 0, kVuCmdResetHistory = 1, kVuCmdReloadIni = 2, kVuCmdCalibrateGaze = 3,
-                  kVuCmdResolutionChanging = 4 };
+                  kVuCmdResolutionChanging = 4, kVuCmdTrace = 5 };
 // Gaze calibration (VuGazeInfo.calState)
 enum : int32_t { kVuCalIdle = 0, kVuCalRunning = 1, kVuCalDone = 2, kVuCalFailed = 3 };
 
@@ -69,7 +69,7 @@ typedef struct VuSettings {
     int32_t enabled;
     int32_t mode;                 // kVuMode*
     float upscaleFactor;          // per axis
-    int32_t unused0;              // was the fixed output height (removed in 0.4.4)
+    int32_t logLevel;             // 0 errors, 1 info, 2 debug. Trace is a timed command.
     float sharpness;              // 0..1 (0 = RCAS off)
     int32_t tint;
     int32_t hotkeys;
@@ -97,7 +97,13 @@ typedef struct VuSettings {
     float gazeSharpArea;          // ... and while Follow gaze is on
     int32_t fxaa;                 // [upscale] FXAA: 0 off, 1 before the upscale, 2 after it (since 0.6.7; 0 from an
                                   // older app = off)
-    int32_t reserved[12];
+    int32_t patch, automatic, pixelPercent, debugView;
+    float processingArea;
+    uint32_t scenePid, targetW, targetH; // controller-only, never persisted
+    float refreshHz;
+    uint32_t sceneTag; // stable non-identifying key hash
+    char runtime[40];   // numeric SteamVR version supplied by the controller
+    int32_t reserved[2];
 } VuSettings;
 
 typedef struct VuTexInfo {
@@ -119,6 +125,7 @@ typedef struct VuStreamInfo {
 typedef struct VuGazeInfo {
     int32_t source;                   // 0 none, 1 Bigscreen Beyond (its eye tracking client's VRCFT output)
     int32_t live;                     // valid samples arriving now
+    uint32_t ageMs;
     float rate;                       // samples per second
     float x, y;                       // latest gaze direction, tangents (x right, y up), before calibration
     int32_t following;                // the temporal area is following it right now
@@ -127,7 +134,19 @@ typedef struct VuGazeInfo {
     char calMessage[96];
 } VuGazeInfo;
 
+typedef struct VuEye {
+    uint32_t w, h, outW, outH, tick, frames;
+    uint32_t visibleW, visibleH, workW, workH;
+} VuEye;
+
 typedef struct VuStatus {
+    VuEye eyes[2];
+    uint32_t vendor, device, drops, resets, spatial, temporal, compositions, repeats;
+    uint32_t traceLeft, requestedMode, gpuSamples;
+    float median, p95, p99;
+    uint32_t pairSamples, lostDecisions;
+    float pairMedian, pairP95, pairP99;
+    char adapter[128], driver[48], fallback[128];
     uint32_t pid;
     uint32_t tick;                    // GetTickCount() when published
     char version[16];
@@ -159,7 +178,8 @@ typedef struct VuShared {
     volatile int32_t settingsSeq;
     VuSettings settings;
     volatile int32_t commandSeq;
-    uint32_t command;
+    uint32_t command, traceSeconds;
+    volatile uint32_t heartbeat;
 } VuShared;
 
 #pragma pack(pop)

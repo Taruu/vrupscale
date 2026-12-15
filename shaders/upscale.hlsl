@@ -135,6 +135,7 @@ float3 InvXform3(float3 c)
 #endif
 }
 
+#include "debug_grid.hlsl"
 #define TINT_CENTRE float3(1.0, 0.72, 1.0)
 #define TINT_OUTER  float3(0.72, 0.86, 1.0)
 
@@ -165,8 +166,10 @@ float3 Overlay(uint2 g, float3 c)
 // t: 1 in the area, 0 outside, between across the band (tint and marks only when foveated)
 void EmitW(uint2 pos, float3 c, float a, float t)
 {
-    if (Flags & FLAG_TINT)
+    [branch] if (Flags & FLAG_TINT) {
         c *= (Fov.y & FOV_ON) ? lerp(TINT_OUTER, TINT_CENTRE, t) : TINT_CENTRE;
+        c = DebugGrid(float2(pos) - float2(Content.xy), float2(Content.zw - Content.xy), c);
+    }
     if (Flags & FLAG_FINAL)
         c = Overlay(pos, c);   // (Marks all ~0 when there is nothing to show)
 #if XFORM == 2
@@ -202,29 +205,32 @@ float4 Spatial(uint2 g)
 {
     const float2 size = float2(Fov.zw), inv = 1.0 / size;
     const float2 t = (float2(g) + 0.5) * size / float2(OutSize) - 0.5;
+    float4 result=0;
     if (Fov.y & FOV_BILINEAR) {
         float4 b = Orig.SampleLevel(LinearClamp, float3((clamp(t + 0.5, 0.5, size - 0.5)) * inv, gSlice), 0);
-        return float4(saturate(InXform3(max(b.rgb, 0.0))), b.a);
+        result = float4(saturate(InXform3(max(b.rgb, 0.0))), b.a);
+    } else {
+        float2 tc = floor(t);
+        float2 f = t - tc;
+        float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+        float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+        float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+        float2 w3 = f * f * (-0.5 + 0.5 * f);
+        float2 w12 = w1 + w2;
+        float2 lo = 0.5, hi = size - 0.5;
+        float2 p0 = clamp(tc - 0.5, lo, hi) * inv;
+        float2 p3 = clamp(tc + 2.5, lo, hi) * inv;
+        float2 p12 = clamp(tc + 0.5 + w2 / w12, lo, hi) * inv;
+        float4 ctr = Orig.SampleLevel(LinearClamp, float3(p12, gSlice), 0);
+        float3 c = ctr.rgb * (w12.x * w12.y);
+        float ws = w12.x * w12.y;
+        c += Orig.SampleLevel(LinearClamp, float3(p12.x, p0.y, gSlice), 0).rgb * (w12.x * w0.y); ws += w12.x * w0.y;
+        c += Orig.SampleLevel(LinearClamp, float3(p0.x, p12.y, gSlice), 0).rgb * (w0.x * w12.y); ws += w0.x * w12.y;
+        c += Orig.SampleLevel(LinearClamp, float3(p3.x, p12.y, gSlice), 0).rgb * (w3.x * w12.y); ws += w3.x * w12.y;
+        c += Orig.SampleLevel(LinearClamp, float3(p12.x, p3.y, gSlice), 0).rgb * (w12.x * w3.y); ws += w12.x * w3.y;
+        result = float4(saturate(InXform3(max(c / ws, 0.0))), ctr.a);
     }
-    float2 tc = floor(t);
-    float2 f = t - tc;
-    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
-    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-    float2 w3 = f * f * (-0.5 + 0.5 * f);
-    float2 w12 = w1 + w2;
-    float2 lo = 0.5, hi = size - 0.5;
-    float2 p0 = clamp(tc - 0.5, lo, hi) * inv;
-    float2 p3 = clamp(tc + 2.5, lo, hi) * inv;
-    float2 p12 = clamp(tc + 0.5 + w2 / w12, lo, hi) * inv;
-    float4 ctr = Orig.SampleLevel(LinearClamp, float3(p12, gSlice), 0);
-    float3 c = ctr.rgb * (w12.x * w12.y);
-    float ws = w12.x * w12.y;
-    c += Orig.SampleLevel(LinearClamp, float3(p12.x, p0.y, gSlice), 0).rgb * (w12.x * w0.y); ws += w12.x * w0.y;
-    c += Orig.SampleLevel(LinearClamp, float3(p0.x, p12.y, gSlice), 0).rgb * (w0.x * w12.y); ws += w0.x * w12.y;
-    c += Orig.SampleLevel(LinearClamp, float3(p3.x, p12.y, gSlice), 0).rgb * (w3.x * w12.y); ws += w3.x * w12.y;
-    c += Orig.SampleLevel(LinearClamp, float3(p12.x, p3.y, gSlice), 0).rgb * (w12.x * w3.y); ws += w12.x * w3.y;
-    return float4(saturate(InXform3(max(c / ws, 0.0))), ctr.a);
+    return result;
 }
 
 #if PASS == 0
@@ -314,10 +320,19 @@ void Process(uint2 pos)
 
 #if PASS == 0
     AF3 c;
-    FsrEasuF(c, pos, Con0, Con1, Con2, Con3);
+    if (all(InSize == OutSize)) c=InXform3(Src.Load(int4(pos,gSlice,0)).rgb);
+    else FsrEasuF(c, pos, Con0, Con1, Con2, Con3);
     float2 uv = (float2(pos) + 0.5) / float2(OutSize);
     float a = Src.SampleLevel(LinearClamp, float3(uv, gSlice), 0).a;
     EmitArea(pos, c, a);
+#elif PASS == 5
+    // Single-proxy compatibility composition. Region and feather are already
+    // written by the local EASU/RCAS dispatch. No peripheral reconstruction.
+    const uint4 rect = RegionZ();
+    if (all(pos >= rect.xy) && all(pos < rect.xy+rect.zw)) return;
+    float2 uv = (float2(pos)+0.5)/float2(OutSize);
+    float4 low = Src.SampleLevel(LinearClamp,float3(uv,gSlice),0);
+    EmitW(pos,InXform3(low.rgb),low.a,0.0);
 #elif PASS == 3
     const uint4 r = RegionZ();
     if (all(pos >= r.xy) && all(pos < r.xy + r.zw)) return;   // EASU / RCAS write the area
@@ -377,7 +392,8 @@ void main(uint3 gid : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_Grou
         const int2 p = gEOrg + int2(k % HT, k / HT);
         if (all(p >= gELo) && all(p <= gEHi) && all(p < int2(OutSize))) {
             AF3 c;
-            FsrEasuF(c, uint2(p), Con0, Con1, Con2, Con3);
+            if (all(InSize == OutSize)) c=InXform3(Src.Load(int4(p,gSlice,0)).rgb);
+            else FsrEasuF(c, uint2(p), Con0, Con1, Con2, Con3);
             const float3 t = asfloat(asuint(c) & 0xffffe000u);
             sE[k] = uint2(f32tof16(t.r) | (f32tof16(t.g) << 16), f32tof16(t.b));
         }

@@ -20,6 +20,7 @@
 // Frame identity is decided on the GPU (fingerprint ring in temporal.hlsl), so re-sampling an
 // older or the same app frame never advances the history, and the CPU never waits on the GPU.
 #include "internal.h"
+#include "patch.h"
 
 #include <math.h>
 #include <string.h>
@@ -61,6 +62,11 @@ void PollPassQueries(DevState *ds, ID3D11DeviceContext *ctx, bool wait)
                 ctx->Unmap(q.ctrl.Get(), 0);
             }
         }
+        if (ok && Tracing()) {
+            for (int i=0; i<kTPasses; ++i)
+                LogMetric(true,R"({"type":"stage","pair":%u,"batch":%u,"eye":%d,"pass":%d,"new":%u,"reset":%u,"ms":%.5f})",
+                          q.pair, q.batchId, q.eye, i, ctrl[1], ctrl[0], double(t[i+1]-t[i])*1000./double(q.freq));
+        }
         if (ok && ctrl[1]) {
             for (int i = 0; i < kTPasses; ++i) ds->passMs[i] += double(t[i + 1] - t[i]) * 1000.0 / double(q.freq);
             ds->passRuns++;
@@ -98,13 +104,13 @@ PassQueries *AcquirePassQueries(DevState *ds, ID3D11DeviceContext *ctx)
 }
 
 enum { A_DOWN2, A_DOWN3, A_DOWN4, A_SEARCH, A_LK, A_ACC01, A_ACC10, A_OUT1, A_OUT0, A_COPY, A_GLOBAL, A_REFINE, A_OUTER,
-       A_LUMA, A_MARGIN, A_FXPRE, A_FXPOST, A_COUNT };
+       A_LUMA, A_MARGIN, A_FXPRE, A_FXPOST, A_CACHE, A_RESTORE1, A_RESTORE2, A_RESTORE3, A_RESTORE4, A_COUNT };
 // StreamRun::shape: the xform (low bits), and which passes and shader variants a run issues
 constexpr uint32_t SHAPE_XFORM = 3, SHAPE_RCAS = 4, SHAPE_SHARPOUT = 8, SHAPE_OUTER = 16, SHAPE_MARGIN = 32, SHAPE_LOCAL = 64,
                    SHAPE_FXPRE = 128, SHAPE_FXPOST = 256,   // FXAA before / after the upscale
-                   SHAPE_SHARPHIST = 512;                    // Lanczos-3 history resampling
+                   SHAPE_SHARPHIST = 512, SHAPE_PATCH = 1024, SHAPE_CACHE = 2048;                    // Lanczos-3 history resampling
 constexpr UINT TF_TINT = 1, TF_FORCE = 2, TF_RESET = 4, TF_PROBE = 8, TF_PRIME = 16, TF_BILINEAR = 32, TF_MARGIN = 64,
-               TF_SHARPOUT = 128;
+               TF_SHARPOUT = 128, TF_PATCH = 256, TF_CACHE = 512;
 constexpr UINT kStateBytes = 64;
 
 struct Tex {
@@ -159,6 +165,9 @@ public:
     // was made, see DECIDE).
     UINT rx = 0, ry = 0, rw = 0, rh = 0, band = 0;
     bool foveated = false;
+    bool cacheInput = false;
+    PatchAxis xAxis, yAxis;
+    Tex previousInput;
     int side = -1;                 // which eye it shows (StreamSide), as of its last run
     OutSig sig;
     Tex cur[5], prev[5], pack[4], flow4, flowLoc, flow2, flowPrev, hist[2];   // cur/prev [0] unused
@@ -367,7 +376,9 @@ Stream *CreateStream(DevState *ds, const TexState *ts, UINT count, const OutSig 
     s->scaleY = ts->plan.scaleY;
     s->xform = ts->plan.xform;
     s->sig = sig;
-    PlanRegion(s, RegionArea(g_cfg));
+    const bool trackedPatch = g_cfg.patch && g_cfg.gazeFollow;
+    PlanRegion(s, trackedPatch ? g_cfg.processingArea : RegionArea(g_cfg));
+    if (g_cfg.patch) s->band = AreaBand(s->outW, s->outH);
     s->lw[0] = s->w;
     s->lh[0] = s->h;
     for (int l = 1; l < 5; ++l) {
@@ -376,6 +387,11 @@ Stream *CreateStream(DevState *ds, const TexState *ts, UINT count, const OutSig 
     }
     size_t &b = s->bytes;
     bool ok = true;
+    // Retain one prior full input in R8 only for tracked temporal patches.
+    // The fingerprint decision advances it after reconstruction on new frames.
+    if (trackedPatch)
+        s->cacheInput = CreateTex(dev, s->previousInput, s->w, s->h, count, DXGI_FORMAT_R8_UNORM, 1, b);
+    if (trackedPatch && !s->cacheInput) LOGE("R8 cache unavailable. Using overlap-only motion.");
     for (int l = 1; l < 5 && ok; ++l)   // no full-resolution level: LUMA writes L1 directly
         ok = CreateTex(dev, s->cur[l], s->lw[l], s->lh[l], count, DXGI_FORMAT_R16_UNORM, 2, b) &&
              CreateTex(dev, s->prev[l], s->lw[l], s->lh[l], count, DXGI_FORMAT_R16_UNORM, 2, b);
@@ -919,8 +935,17 @@ void PlaceRegion(Stream *s, int side, TParams &p)
     p.marks[0] = p.marks[1] = p.marks[2] = p.marks[3] = ~0u;
     float u = 0, v = 0;
     const bool live = GazePoint(side, &u, &v);
-    if (s->foveated) {
-        if (!g_cfg.gazeFollow) {
+    const UINT vw = AreaSide(s->outW, RegionArea(g_cfg)), vh = AreaSide(s->outH, RegionArea(g_cfg));
+    if (g_cfg.patch) {
+        bool follow = g_cfg.gazeFollow && live;
+        float dead = g_cfg.gazeDeadzone*s->outW;
+        s->xAxis.place(s->outW,vw,s->rw,u,dead,follow);
+        s->yAxis.place(s->outH,vh,s->rh,v,dead,follow);
+        s->rx=s->xAxis.work; s->ry=s->yAxis.work;
+        p.visible[0]=s->xAxis.visible; p.visible[1]=s->yAxis.visible;
+        p.visible[2]=vw; p.visible[3]=vh;
+    } else if (s->foveated) {
+        if (!g_cfg.gazeFollow || !live) {
             s->rx = (s->outW - s->rw) / 2;
             s->ry = (s->outH - s->rh) / 2;
         } else if (live) {
@@ -931,8 +956,9 @@ void PlaceRegion(Stream *s, int side, TParams &p)
                 s->rx = (UINT)std::max(0L, std::min(x, (long)(s->outW - s->rw)));
                 s->ry = (UINT)std::max(0L, std::min(y, (long)(s->outH - s->rh)));
             }
-        }   // tracking lost: stay where it is
+        }
     }
+    NoteRegion(side,vw,vh,s->rw,s->rh);
     if (live && GazeShowRing()) {
         p.marks[0] = (uint32_t)lroundf(u * s->outW);
         p.marks[1] = (uint32_t)lroundf(v * s->outH);
@@ -950,7 +976,7 @@ void SpatialSpan(const TexState *ts, LONGLONG now, uint32_t span[4])
 {
     const UINT ow = ts->plan.outW, oh = ts->plan.outH;
     const LinkGeo g = ContentGeo(ts);
-    if (g.full || now < g_probeFastUntil) {
+    if (g_cfg.patch || g.full || now < g_probeFastUntil) {
         span[0] = span[1] = 0;
         span[2] = ow;
         span[3] = oh;
@@ -987,7 +1013,7 @@ bool PlaceSpatialArea(TexState *ts, UINT first, UINT count, int side, SpatialAre
         }
         float u = 0, v = 0;
         const bool live = GazePoint(eye, &u, &v);
-        if (!g_cfg.gazeFollow) {
+        if (!g_cfg.gazeFollow || !live) {
             st.x = (g.outW - rw) / 2;
             st.y = (g.outH - rh) / 2;
         } else if (live) {   // as a stream's region: moves once the gaze leaves a small zone around its centre
@@ -1075,6 +1101,8 @@ void PrepareStream(DevState *ds, StreamLink *link, ViewEntry *ve, LONGLONG now, 
     TexState *ts = ve->tex.Get();
     const int x = s->xform;
     const UINT n = link->count;
+    if (s->lastRunQpc && now-s->lastRunQpc > g_qpf.QuadPart/2 && s->resetGen == g_resetGen)
+        TemporalResetAll("frame discontinuity");
     const bool reset = s->needReset || s->resetGen != g_resetGen;
 
     TParams &p = r.p;
@@ -1086,7 +1114,7 @@ void PrepareStream(DevState *ds, StreamLink *link, ViewEntry *ve, LONGLONG now, 
     p.scaleInfo[1] = (float)s->outH / (float)s->h;
     p.scaleInfo[2] = (float)s->w / (float)s->outW;
     p.scaleInfo[3] = (float)s->h / (float)s->outH;
-    const float sharp = g_cfg.sharpness;
+    const float sharp = g_cfg.debugView ? 0.f : g_cfg.sharpness;
     FsrRcasCon(p.rcasCon, 2.0f - 2.0f * sharp);
     p.tune0[0] = g_cfg.maxWeight;
     p.tune0[1] = g_cfg.clipGamma;
@@ -1099,7 +1127,10 @@ void PrepareStream(DevState *ds, StreamLink *link, ViewEntry *ve, LONGLONG now, 
     p.misc[0] = link->first;
     const bool repaint = !link->written || link->outGen != g_outGen;   // never written, or settings changed
     p.misc[1] = (g_cfg.tint ? TF_TINT : 0u) | (repaint ? TF_FORCE : 0u) | (reset ? TF_RESET : 0u) |
-                (g_cfg.bilinearEdges ? TF_BILINEAR : 0u);
+                ((g_cfg.bilinearEdges || g_cfg.patch) ? TF_BILINEAR : 0u);
+    if (g_cfg.patch) p.misc[1] |= TF_PATCH;
+    if (s->cacheInput) p.misc[1] |= TF_CACHE;
+    p.tune3[3] = (float)g_cfg.debugView;
     p.misc[2] = n;
     p.debugFlow[0] = g_debugFlow[0];
     p.debugFlow[1] = g_debugFlow[1];
@@ -1119,7 +1150,7 @@ void PrepareStream(DevState *ds, StreamLink *link, ViewEntry *ve, LONGLONG now, 
     // too and OUT's band blends into that (the GPU places it, as it knows where the region is)
     p.sharp[0] = std::max(s->rw, AreaSide(s->outW, SharpArea(g_cfg)));
     p.sharp[1] = std::max(s->rh, AreaSide(s->outH, SharpArea(g_cfg)));
-    const bool sharpOut = sharp > 0.0f && s->foveated && (p.sharp[0] > s->rw || p.sharp[1] > s->rh);
+    const bool sharpOut = !g_cfg.patch && sharp > 0.0f && s->foveated && (p.sharp[0] > s->rw || p.sharp[1] > s->rh);
     if (sharpOut) p.misc[1] |= TF_SHARPOUT;
     const LinkGeo &geo = link->geo;
     const UINT tw = ts->src.Width, th = ts->src.Height;
@@ -1145,7 +1176,13 @@ void PrepareStream(DevState *ds, StreamLink *link, ViewEntry *ve, LONGLONG now, 
     r.shape = (uint32_t)x | (sharp > 0.0f ? SHAPE_RCAS : 0u) | (sharpOut ? SHAPE_SHARPOUT : 0u) |
               ((s->foveated || !geo.full) ? SHAPE_OUTER : 0u) | (!geo.full ? SHAPE_MARGIN : 0u) |
               (g_cfg.localTrust > 0.0f ? SHAPE_LOCAL : 0u) | (g_cfg.sharpHistory ? SHAPE_SHARPHIST : 0u);
-    const int fx = EnsureFxaa(ds, ts, g_cfg.fxaa);
+    if (g_cfg.patch) {
+        r.shape &= ~(SHAPE_OUTER|SHAPE_MARGIN|SHAPE_SHARPOUT);
+        r.shape |= SHAPE_PATCH;
+        if (s->cacheInput) r.shape |= SHAPE_CACHE;
+        InterlockedIncrement(&g_stats.compositions);
+    }
+    const int fx = EnsureFxaa(ds, ts, g_cfg.patch ? 0 : g_cfg.fxaa);
     if (fx == kFxaaBefore) r.shape |= SHAPE_FXPRE;
     if (fx == kFxaaAfter) r.shape |= SHAPE_FXPOST;
 }
@@ -1188,6 +1225,16 @@ void IssueStream(ID3D11DeviceContext *ctx, DevState *ds, const StreamRun &r, Pas
     if (r.shape & SHAPE_FXPRE) {   // FXAA before the upscale, whenever the proxy is written
         BindCS(ctx, { srcRead }, { ts->fxUAV.Get() });   // (the args buffer must not stay bound as a UAV)
         Indirect(SH_T_FXPRE_X0 + x, A_FXPRE);
+    }
+    if (r.shape & SHAPE_CACHE) {
+        // Only on a real frame whose work origin moved. Populate the reference pyramid
+        // locally before the normal path overwrites the temporary gradient packs.
+        BindCS(ctx,{s->previousInput.srv.Get()},{s->prev[1].uav.Get()});
+        Indirect(SH_T_RESTORE, A_RESTORE1);
+        for (int level=2;level<=4;level++) {
+            BindCS(ctx,{s->prev[level-1].srv.Get()},{s->prev[level].uav.Get(),s->pack[level-1].uav.Get()});
+            Indirect(SH_T_DOWN_L2+level-2,A_RESTORE2+level-2);
+        }
     }
     BindCS(ctx, { src }, { s->cur[1].uav.Get() });   // (the args buffer must not stay bound as a UAV)
     Indirect(SH_T_LUMA_X0 + x, A_LUMA);
@@ -1266,6 +1313,10 @@ void IssueStream(ID3D11DeviceContext *ctx, DevState *ds, const StreamRun &r, Pas
 
     // 7. this frame's pyramid becomes next frame's reference
     if (!overlap) CopyPyramid();
+    if (r.shape & SHAPE_CACHE) {
+        BindCS(ctx,{src},{s->previousInput.uav.Get()});
+        Indirect(SH_T_CACHE_X0+x,A_CACHE);
+    }
     Mark();
     if (pq) {
         ctx->CopyResource(pq->ctrl.Get(), s->ctrl.buf.Get());   // this run's decision (new frame or not)
@@ -1360,6 +1411,71 @@ bool StreamListReady(DevState *ds, StreamRun &r)
     return true;
 }
 
+// No synchronization on the render thread. A full ring drops a trace record rather
+// than waiting on the GPU. Read only the indirect arguments and two counters. In
+// particular, the work-window origins in the other two control words stay on the GPU.
+static void CaptureDecision(DevState *ds, ID3D11DeviceContext *ctx, ID3D11Buffer *args,
+                            ID3D11Buffer *ctrl, int side, unsigned stream, unsigned shape, size_t bytes)
+{
+    if (!args || ds->tail-ds->head >= 16 || ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+        ++ds->traceLost;
+        return;
+    }
+    auto &sample=ds->dispatch[ds->tail%16];
+    if (!sample.staging && !CreateStaging(ds->dev.Get(),sample.staging,A_COUNT*12+8)) {
+        ++ds->traceLost;
+        return;
+    }
+    sample.pair=GazePairId();
+    sample.batch=g_jobBatches;
+    sample.tick=GetTickCount();
+    sample.eye=side;
+    sample.shape=shape;
+    sample.stream=stream;
+    sample.bytes=bytes;
+    D3D11_BOX box{0,0,0,ctrl?A_COUNT*12u:48u,1,1};
+    ctx->CopySubresourceRegion(sample.staging.Get(),0,0,0,0,args,0,&box);
+    if (ctrl) {
+        box.right=8;
+        ctx->CopySubresourceRegion(sample.staging.Get(),0,A_COUNT*12,0,0,ctrl,0,&box);
+    }
+    ++ds->tail;
+}
+
+void TraceSpatial(DevState *ds, ID3D11DeviceContext *ctx, ID3D11Buffer *args,
+                  int eye, bool fov, bool patch, bool fx, size_t bytes)
+{
+    CaptureDecision(ds,ctx,args,nullptr,eye,0,(fov?SHAPE_OUTER:0u)|(patch?SHAPE_PATCH:0u)|
+                    (fx?SHAPE_FXPRE:0u),bytes);
+}
+
+void PollDispatches(DevState *ds, ID3D11DeviceContext *ctx)
+{
+    while (ds->head!=ds->tail) {
+        auto &q=ds->dispatch[ds->head%16];
+        D3D11_MAPPED_SUBRESOURCE map{};
+        HRESULT hr=ctx->Map(q.staging.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&map);
+        if (hr==DXGI_ERROR_WAS_STILL_DRAWING) break;
+        ++ds->head;
+        if (FAILED(hr)) { ++ds->traceLost; continue; }
+        auto p=static_cast<const unsigned *>(map.pData);
+        auto groups=[&](int a) { return p[3*a]*p[3*a+1]*p[3*a+2]; };
+        const bool temp=q.stream!=0, patch=(q.shape&SHAPE_PATCH)!=0;
+        const unsigned work=temp ? groups(A_ACC01)+groups(A_ACC10) : groups(0);
+        const unsigned present=temp ? groups(A_OUT1)+groups(A_OUT0) : (q.shape&SHAPE_OUTER) ? groups(2) : 0;
+        const unsigned outer=temp ? ((q.shape&SHAPE_OUTER)?groups(A_OUTER):0) : patch?0:present;
+        const unsigned cache=(q.shape&SHAPE_CACHE)?groups(A_CACHE):0;
+        const unsigned restore=(q.shape&SHAPE_CACHE)?groups(A_RESTORE1)+groups(A_RESTORE2)+groups(A_RESTORE3)+groups(A_RESTORE4):0;
+        const unsigned search=temp ? groups(A_SEARCH)+groups(A_LK)+groups(A_REFINE) : 0;
+        const unsigned fx=(q.shape&SHAPE_FXPRE)?groups(temp?A_FXPRE:3):(q.shape&SHAPE_FXPOST)?groups(A_FXPOST):0;
+        const unsigned reset=temp?p[A_COUNT*3]:0;
+        const unsigned updated=temp?p[A_COUNT*3+1]:(work!=0);
+        ctx->Unmap(q.staging.Get(),0);
+        LogMetric(true,R"({"type":"dispatch","tick":%u,"pair":%u,"batch":%u,"eye":%d,"history":%u,"updated":%u,"reset":%u,"work":%u,"search":%u,"cache":%u,"restore":%u,"outer":%u,"composition":%u,"fxaa":%u,"bytes":%llu})",
+                  q.tick,q.pair,q.batch,q.eye,q.stream,updated,reset,work,search,cache,restore,outer,patch?present:0,fx,q.bytes);
+    }
+}
+
 void RunStream(ID3D11DeviceContext *ctx, DevState *ds, StreamRun &r, bool replay, LONGLONG now)
 {
     StreamLink *link = r.link;
@@ -1386,12 +1502,16 @@ void RunStream(ID3D11DeviceContext *ctx, DevState *ds, StreamRun &r, bool replay
         }
         if (pq) {
             pq->batch = ds->activeBatch;
+            pq->pair = GazePairId();
+            pq->batchId = g_jobBatches;
+            pq->eye = s->side;
             pq->batchSerial = ds->q[ds->activeBatch].serial;
             pq->batchRead = false;
             pq->freq = 0;
         }
         IssueStream(ctx, ds, r, pq);
     }
+    if (Tracing()) CaptureDecision(ds,ctx,s->args.buf.Get(),s->ctrl.buf.Get(),s->side,s->id,r.shape,s->bytes);
     if (r.probe) r.probe->primed |= r.sliceMask;
 
     if (s->runs == 0)
@@ -1503,8 +1623,14 @@ int TemporalDescribe(StreamDesc *out, int max)
     return n;
 }
 
+void ResetScene()
+{
+    g_poolN = 0;
+    for (auto &pool : g_pools) pool = Pool();
+}
 void TemporalResetAll(const char *why)
 {
+    InterlockedIncrement(&g_stats.resets);
     InterlockedIncrement(&g_resetGen);
     if (!Streams().empty()) LOGI("temporal: history reset (%s)", why);
 }
@@ -1813,6 +1939,8 @@ extern "C" __declspec(dllexport) int VrUpscaleDebugStream(int index, uint32_t *o
     out[18] = (uint32_t)s->runs;
     out[19] = s->rx; out[20] = s->ry; out[21] = s->rw; out[22] = s->rh;   // the region (CPU side, this frame)
     out[23] = s->outW; out[24] = s->outH;
+    out[26] = s->cacheInput ? 1 : 0;
+    out[27] = s->xAxis.visible; out[28] = s->yAxis.visible;
     out[25] = (uint32_t)(s->side + 1);   // 0 unknown, 1 left, 2 right
     return (int)v.size();
 }

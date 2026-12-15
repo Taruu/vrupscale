@@ -32,31 +32,18 @@ struct GameResResult {
 // Runs synchronously (may take a moment while SteamVR answers): call it off the UI thread.
 GameResResult SetGameResolution(const char *appKey, const GameResJob &job);
 
-// SteamVR's global render resolution: this one SteamVR applies to the running game at once (the
-// per-application value only when the game starts, or while SteamVR's settings window is open).
-// vrupscale drives it while VRChat runs: global = what the user had x target, so VRChat renders
-// `target` of the resolution it would otherwise get (its own per-application value included).
-struct GlobalRes {
-    float scale = 1.0f;       // supersampleScale
-    bool manual = true;       // supersampleManualOverride ("Custom"; false = "Auto")
-};
-struct GlobalResJob {
-    bool restore = false;     // put `base` back (through OpenVR, or the settings file with SteamVR closed)
-    float target = 1.0f;      // apply: the game's resolution, a fraction (pixels) of what it is with `base`
-    bool haveBase = false;    // apply: base is known; else it is read now and returned
-    GlobalRes base;
-};
+// A pending journal is the only authority for restoring global settings.
+struct GlobalRes { float scale = 1; bool manual = true; };
+struct GlobalResJob { bool restore = false; float target = 1; bool checkOnly = false; };
 struct GlobalResResult {
-    GlobalResJob job;
-    bool ok = false;
-    bool viaApi = false;
-    GlobalRes base;           // what the user had
-    float applied = 0;        // the global scale set
-    int perApp = 100;         // the game's own per-application percentage (for the record)
+    bool ok = false, conflict = false;
+    float applied = 0;
+    int perApp = 100;
     std::wstring error;
 };
+bool ResolutionPending();
 GlobalResResult SetGlobalResolution(const char *appKey, const GlobalResJob &job);
-bool VRChatRunning();
+
 
 // steamvr.vrsettings, from OpenVR's own registry of paths (%LOCALAPPDATA%\openvr\openvrpaths.vrpath),
 // else Steam's folder; empty if neither is found.

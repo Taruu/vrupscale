@@ -1,0 +1,19 @@
+Adapter NVIDIA GeForce RTX 3080 vendor 0x10de device 0x2216, driver 32.0.16.2101
+Experiment FSR 2.2.1 / community D3D11 / SM5, 1662x1662 to 2160x2160, withheld, array, source AA 0
+CUDA driver API 13050, one matching D3D11 adapter
+NVOFA SDK 5.0, 831x831 per eye, grid 2, DXGI 61/38/62
+SM5 pass 6 flags 5, 25684 bytes, 1 SRVs, 4 UAVs, 2 CBs
+SM5 pass 5 flags 5, 15140 bytes, 2 SRVs, 1 UAVs, 2 CBs
+SM5 pass 7 flags 5, 2256 bytes, 2 SRVs, 1 UAVs, 1 CBs
+SM5 pass 8 flags 5, 7812 bytes, 7 SRVs, 4 UAVs, 2 CBs
+SM5 pass 0 flags 5, 14268 bytes, 9 SRVs, 2 UAVs, 1 CBs
+SM5 pass 1 flags 5, 6032 bytes, 4 SRVs, 4 UAVs, 1 CBs
+SM5 pass 2 flags 5, 6300 bytes, 1 SRVs, 2 UAVs, 1 CBs
+SM5 pass 3 flags 5, 23360 bytes, 9 SRVs, 5 UAVs, 1 CBs
+SM5 pass 4 flags 37, 23248 bytes, 9 SRVs, 4 UAVs, 1 CBs
+PASS stereo ownership, missing/late/stale views, calibration, resource aliases, input timing, jitter, repeats, discontinuity, pair rollback, budget lockout
+Hardware motion failed. Resetting both eyes and switching to shader flow. Simulated right-eye NVOFA failure
+PASS simulated right-eye motion error reset both histories and resumed with shader flow
+PASS state restored, 16 pairs, 16 stereo matches, 16 flow estimates, 32 SDK evaluations, 2 resets
+sampling,layout,motion,depth_backend,depth_failures,aa,input_w,input_h,target_w,target_h,submitted,measured,disjoint,lost,seconds,lab_bytes,valid_pct,disparity_mae,bad2_pct,motion_pct,motion_epe,psnr,linear_psnr,foreground_psnr,detail_psnr,game_ms,copy_ms,pyramid_ms,stereo_ms,motion_ms,convert_ms,both_ms,compose_ms,cache_ms,present_ms,total_ms,total_p95,total_p99,over_90hz,over_72hz,region,history,scene,work_w,work_h,analysis_w,analysis_h,patch_w,patch_h,shifts,hard_shifts,resets,losses,locked,overlap_pct,region_psnr,region_linear_psnr,seam_psnr,outside_bad_pct,shift_0,shift_1,shift_2,shift_3,shift_4,shift_5,shift_6,shift_7,shift_8,stable_db,stereo_residual_db,trail_db,glyph_db,temporal_residual_db,foreground_disparity_mae,scored_pixels,fixed_fallback_pairs,processing_ms,processing_p95,processing_p99,cpu_game_submit_ms,cpu_frame_submit_ms,cpu_frame_submit_p95,submitted_hz,shift_n0,shift_n1,shift_n2,shift_n3,shift_n4,shift_n5,shift_n6,shift_n7,shift_n8,stable_n,motion_failures
+withheld,array,shader,cuda,0,0,1662,1662,2160,2160,16,16,0,0,0.218,507558176,97.221,0.0262,0.187,81.614,0.6932,20.9166,21.6244,18.8022,19.2951,0.14131,0.15155,0.09114,0.38400,0.24269,0.21299,2.03366,0.00102,0.00000,0.13210,3.44474,47.99386,47.99386,1,1,full,reset,mixed,1662,1662,1662,1662,2160,2160,0,0,2,0,0,-1.000,20.9166,21.6244,-1.0000,-1.000000,-1.0000,-1.0000,-1.0000,-1.0000,-1.0000,-1.0000,-1.0000,-1.0000,-1.0000,20.9166,26.2297,17.2337,14.8651,17.2144,0.8136,9331200,0,3.29216,47.84435,47.84435,0.01020,0.51060,16.38320,73.384,0,0,0,0,0,0,0,0,0,16,1

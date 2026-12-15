@@ -24,6 +24,13 @@
     X(FSR_FXAA_X1,     "upscale.hlsl",  "PASS=4;XFORM=1")                     \
     X(FSR_FXAA_X2,     "upscale.hlsl",  "PASS=4;XFORM=2")                     \
     /* temporal path (shaders/temporal.hlsl) */                               \
+    X(FSR_COMPOSE_X0, "upscale.hlsl", "PASS=5;XFORM=0") \
+    X(FSR_COMPOSE_X1, "upscale.hlsl", "PASS=5;XFORM=1") \
+    X(FSR_COMPOSE_X2, "upscale.hlsl", "PASS=5;XFORM=2") \
+    X(T_CACHE_X0, "temporal.hlsl", "TPASS=15;XFORM=0") \
+    X(T_CACHE_X1, "temporal.hlsl", "TPASS=15;XFORM=1") \
+    X(T_CACHE_X2, "temporal.hlsl", "TPASS=15;XFORM=2") \
+    X(T_RESTORE, "temporal.hlsl", "TPASS=0;RESTORE=1") \
     X(T_LUMA_X0,       "temporal.hlsl", "TPASS=0;XFORM=0")                    \
     X(T_LUMA_X1,       "temporal.hlsl", "TPASS=0;XFORM=1")                    \
     X(T_LUMA_X2,       "temporal.hlsl", "TPASS=0;XFORM=2")                    \

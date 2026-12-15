@@ -1,0 +1,130 @@
+// Render the real controls into a memory DC. No desktop capture, OpenVR session or visible window.
+#include "../app/main.cpp"
+#include <objidl.h>
+#include <gdiplus.h>
+
+static int failures;
+static void check(bool ok,const char *label) {
+    printf("%s %s\n",ok ? "PASS" : "FAIL",label);
+    failures+=!ok;
+}
+static LRESULT CALLBACK Offline(HWND h,UINT m,WPARAM wp,LPARAM lp)
+{
+    if (m==WM_CREATE) { win=h; Init(); return 0; }
+    if (m==WM_CLOSE) { DestroyWindow(h); return 0; }
+    if (m==WM_COMMAND || m==WM_NOTIFY) return DefWindowProcW(h,m,wp,lp);
+    return Window(h,m,wp,lp);
+}
+static void Capture(const wchar_t *path)
+{
+    RECT r{};
+    GetClientRect(win,&r);
+    HDC dc=CreateCompatibleDC(nullptr);
+    BITMAPINFO b{};
+    b.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    b.bmiHeader.biWidth=r.right;
+    b.bmiHeader.biHeight=-r.bottom;
+    b.bmiHeader.biPlanes=1;
+    b.bmiHeader.biBitCount=32;
+    void *pixels=nullptr;
+    auto bmp=CreateDIBSection(dc,&b,DIB_RGB_COLORS,&pixels,nullptr,0);
+    auto prev=SelectObject(dc,bmp);
+    FillRect(dc,&r,bg);
+    for(auto [id,t]:widgets) {
+        HWND child=Item(id);
+        if (!(GetWindowLongW(child,GWL_STYLE)&WS_VISIBLE)) continue;
+        RECT rc{};
+        GetWindowRect(child,&rc);
+        MapWindowPoints(nullptr,win,(POINT*)&rc,2);
+        if (rc.left<0 || rc.top<0 || rc.right>r.right || rc.bottom>r.bottom) {
+            printf("FAIL control %d exceeds window bounds\n",id); ++failures;
+        }
+        int saved=SaveDC(dc);
+        SetViewportOrgEx(dc,rc.left,rc.top,nullptr);
+        IntersectClipRect(dc,0,0,rc.right-rc.left,rc.bottom-rc.top);
+        SendMessageW(child,WM_PRINT,(WPARAM)dc,PRF_CLIENT|PRF_NONCLIENT|PRF_CHILDREN|PRF_ERASEBKGND);
+        // The hidden native combobox only prints its border. Send its selection to
+        // the same owner-draw handler that paints it in a visible window.
+        wchar_t cls[64];
+        GetClassNameW(child,cls,64);
+        if (!_wcsicmp(cls,L"ComboBox") && Choice(id)>=0) {
+            DRAWITEMSTRUCT d{};
+            d.CtlType=ODT_COMBOBOX; d.CtlID=id; d.itemID=Choice(id); d.hDC=dc;
+            d.hwndItem=child; d.rcItem={2,2,rc.right-rc.left-20,rc.bottom-rc.top-2};
+            if(!SendMessageW(win,WM_DRAWITEM,id,(LPARAM)&d)) ++failures;
+        }
+        RestoreDC(dc,saved);
+    }
+    GdiFlush();
+    SelectObject(dc,prev);
+    const CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
+    {
+        Gdiplus::Bitmap image(bmp,nullptr);
+        check(image.Save(path,&png,nullptr)==Gdiplus::Ok,"native controls captured");
+    }
+    DeleteObject(bmp);
+    DeleteDC(dc);
+}
+int main()
+{
+    auto inst=GetModuleHandleW(nullptr);
+    INITCOMMONCONTROLSEX c{sizeof(c),ICC_TAB_CLASSES|ICC_STANDARD_CLASSES};
+    InitCommonControlsEx(&c);
+    Gdiplus::GdiplusStartupInput input;
+    ULONG_PTR token;
+    Gdiplus::GdiplusStartup(&token,&input,nullptr);
+    bg=CreateSolidBrush(RGB(246,248,251));
+    WNDCLASSW w{};
+    w.lpfnWndProc=Offline; w.hInstance=inst; w.hbrBackground=bg;
+    w.lpszClassName=L"VRUpscaleNext.ArchiveTest";
+    RegisterClassW(&w);
+    if (!CreateWindowW(w.lpszClassName,L"",WS_POPUP,0,0,682,680,nullptr,nullptr,inst,nullptr)) return 3;
+    config=view.profile;
+    view.message=L"Waiting for the compositor.";
+    Refresh();
+    check(TabCtrl_GetItemCount(Item(Tabs))==3 && !IsWindowEnabled(Item(Enable)) &&
+          Choice(Algorithm)==1 && Choice(Scale)==1 && Choice(Sharp)==6,"three tabs and safe initial choices");
+    Capture(L"initial.png");
+    view.scene.key="steam.app.123";
+    view.scene.runtime="2.15.0";
+    view.scene.w=view.scene.h=2160;
+    view.scene.pid=42;
+    view.scene.hz=90;
+    view.live=true;
+    view.message=L"Verified both eyes • 59.2% / 59.2% of original pixels";
+    VuPreset(config,kVuModeHybrid);
+    config.enabled=config.gazeFollow=config.patch=1;
+    for(int i=0;i<2;++i) {
+        view.original[i].w=view.original[i].h=2160;
+        view.status.eyes[i]={1662,1662,2160,2160,1,1,864,864,1088,1088};
+    }
+    auto &s=view.status;
+    s.current=config; s.pid=1; s.hooksInstalled=1; s.requestedMode=config.mode;
+    strcpy(s.adapter,"NVIDIA GeForce RTX 3080");
+    strcpy(s.driver,"32.0.15.1234");
+    s.gpuSamples=1024; s.pairSamples=512;
+    s.median=.442f; s.p95=.606f; s.p99=.782f;
+    s.pairMedian=.846f; s.pairP95=1.124f; s.pairP99=1.432f;
+    s.gaze.source=s.gaze.live=s.gaze.following=1;
+    s.streamCount=2; s.streams[0].runsPerSec=s.streams[1].runsPerSec=90;
+    strcpy(s.gaze.calMessage,"Calibration complete.");
+    s.traceLeft=39;
+    s.temporal=147821; s.compositions=12481;
+    view.scene.state=SceneState::Eligible;
+    view.profile=config; view.verified=true;
+    check(ExportReport(L"ui-report.zip",s,&view),"native diagnostic export");
+    advanced=true;
+    Layout(); Refresh();
+    check(IsWindowEnabled(Item(Processing)) && !IsWindowEnabled(Item(Fx)) &&
+          Choice(Debug)==0 && Choice(Algorithm)==3 && Choice(Moving)==0,"advanced patch controls");
+    Capture(L"advanced.png");
+    for (page=1; page<=2; ++page) {
+        TabCtrl_SetCurSel(Item(Tabs),page);
+        Layout(); Refresh();
+        if (page==1) Text(SteamPath,L"SteamVR folder not found.");
+        Capture(page==1?L"profiles.png":L"diagnostics.png");
+    }
+    DestroyWindow(win);
+    Gdiplus::GdiplusShutdown(token);
+    return failures?1:0;
+}

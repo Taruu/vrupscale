@@ -1,0 +1,6 @@
+sweep-_y7qjsgu
+selftest.exe b2a6ffc9f3081b06662cf9f8f5906e3e2436ea8d4b82ba786027734f3be1db17
+dxgi.dll 5289d1f9a9857c05067b93d5a3d75e2e8a335d31a5a6b7ef886a15ee5678bdc9
+sweep-1.30 RESULT: 36 passed, 0 failed (quality only)
+sweep-1.50 RESULT: 36 passed, 0 failed (quality only)
+sweep-1.00 RESULT: 36 passed, 0 failed (quality only)

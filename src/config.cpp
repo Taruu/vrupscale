@@ -1,4 +1,5 @@
 #include "common.h"
+#include "settings.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -7,6 +8,7 @@
 
 namespace vu {
 
+extern bool g_testGaze;
 Config g_cfg;
 volatile LONG g_cfgGen = 1;
 std::wstring g_dllDir;
@@ -43,22 +45,26 @@ static bool ReadBool(const wchar_t *ini, const wchar_t *sec, const wchar_t *key,
 {
     std::wstring s = ReadStr(ini, sec, key, def ? L"1" : L"0");
     if (s.empty()) return def;
-    wchar_t c = towlower(s[0]);
-    return c == L'1' || c == L't' || c == L'y' || (c == L'o' && s.size() > 1 && towlower(s[1]) == L'n');
+    int b=VuBool(s.c_str());
+    return b<0 ? def : b!=0;
 }
 
 static int ReadInt(const wchar_t *ini, const wchar_t *sec, const wchar_t *key, int def)
 {
     std::wstring s = ReadStr(ini, sec, key, L"");
     if (s.empty()) return def;
-    return (int)wcstol(s.c_str(), nullptr, 10);
+    wchar_t *end;
+    long v=wcstol(s.c_str(),&end,10);
+    return *end ? def : (int)v;
 }
 
 static float ReadFloat(const wchar_t *ini, const wchar_t *sec, const wchar_t *key, float def)
 {
     std::wstring s = ReadStr(ini, sec, key, L"");
     if (s.empty()) return def;
-    return (float)wcstod(s.c_str(), nullptr);
+    wchar_t *end;
+    float v = (float)wcstod(s.c_str(), &end);
+    return *end || !isfinite(v) ? def : v;
 }
 
 static std::vector<Size2> ReadSizes(const wchar_t *ini, const wchar_t *sec, const wchar_t *key)
@@ -108,15 +114,26 @@ bool LoadConfig(Config &c, std::wstring *pathOut)
     c.gpuTiming = ReadBool(ini, L"general", L"gpuTiming", d.gpuTiming);
 
     c.enabled = ReadBool(ini, L"upscale", L"enabled", d.enabled);
-    std::wstring mode = ReadStr(ini, L"upscale", L"mode", L"temporal");
-    wchar_t m0 = mode.empty() ? L't' : towlower(mode[0]);
-    c.mode = m0 == L'b' ? Mode::Bilinear : (m0 == L'f' ? Mode::Fsr : Mode::Temporal);
+    const int mode = VuParseMode(ReadStr(ini, L"upscale", L"mode", L"fsr").c_str());
+    c.mode = mode >= 0 && mode <= kVuModeHybrid ? (Mode)mode : Mode::Fsr;
+    VuSettings preset{};
+    VuPreset(preset, (int)c.mode);
+    d.localTrust = preset.localTrust;
+    d.residualTol = preset.residualTol;
+    d.sharpness = preset.sharpness;
+    c.patch = ReadBool(ini, L"upscale", L"patch", false);
+    c.pixelPercent = ReadInt(ini, L"upscale", L"pixelPercent", 0);
+    if (g_testGaze) {
+        c.targetW = ReadInt(ini,L"upscale",L"testTargetW",0);
+        c.targetH = ReadInt(ini,L"upscale",L"testTargetH",0);
+    }
+    c.debugView = ReadInt(ini, L"upscale", L"debugView", 0);
+    c.processingArea = ReadFloat(ini, L"eyes", L"processingArea", .5f);
     c.upscaleFactor = ReadFloat(ini, L"upscale", L"upscaleFactor", d.upscaleFactor);
     c.sharpness = ReadFloat(ini, L"upscale", L"sharpness", d.sharpness);
     {
         const std::wstring f = ReadStr(ini, L"upscale", L"fxaa", L"off");
-        const wchar_t f0 = f.empty() ? L'o' : towlower(f[0]);
-        c.fxaa = (f0 == L'b' || f0 == L'1') ? kFxaaBefore : ((f0 == L'a' || f0 == L'2') ? kFxaaAfter : kFxaaOff);
+        c.fxaa = std::max(0,VuFxaa(f.c_str()));
     }
     c.dedupeMs = ReadFloat(ini, L"upscale", L"dedupeMs", d.dedupeMs);
     c.tint = ReadBool(ini, L"upscale", L"debugTint", d.tint);
@@ -180,6 +197,30 @@ void SanitizeConfig(Config &c)
     // Non-numbers fall back to defaults; sizes are kept to the 0.01 steps the app writes, so a
     // hand-edited value doesn't re-plan again once the app saves it rounded.
     const Config d;
+    VuSettings v{};
+    v.mode = (int)c.mode;
+    v.upscaleFactor = c.upscaleFactor;
+    v.sharpness = c.sharpness;
+    v.localTrust = c.localTrust;
+    v.residualTol = c.residualTol;
+    v.temporalArea = c.temporalArea;
+    v.gazeArea = c.gazeArea;
+    v.processingArea = c.processingArea;
+    v.debugView = c.debugView;
+    v.pixelPercent = c.pixelPercent;
+    VuValidate(v);
+    c.sharpness = v.sharpness;
+    c.localTrust = v.localTrust;
+    c.residualTol = v.residualTol;
+    c.pixelPercent = v.pixelPercent;
+    c.upscaleFactor = VuFactor(v);
+    c.temporalArea = v.temporalArea;
+    c.gazeArea = v.gazeArea;
+    c.processingArea = v.processingArea;
+    c.debugView = v.debugView;
+    if (c.mode == Mode::Bilinear) c.patch = false;
+    if (c.patch) c.fxaa = 0;
+    if (c.logLevel < 0 || c.logLevel > 2) c.logLevel = 1;
     auto fin = [](float &v, float def) { if (!(v == v) || v > 1e30f || v < -1e30f) v = def; };
     fin(c.upscaleFactor, d.upscaleFactor); fin(c.sharpness, d.sharpness); fin(c.dedupeMs, d.dedupeMs);
     fin(c.minAspect, d.minAspect); fin(c.maxAspect, d.maxAspect); fin(c.maxWeight, d.maxWeight);
@@ -188,7 +229,7 @@ void SanitizeConfig(Config &c)
     fin(c.clipReject, d.clipReject); fin(c.localTrust, d.localTrust); fin(c.localGate, d.localGate);
     fin(c.localRatio, d.localRatio); fin(c.temporalArea, d.temporalArea); fin(c.gazeArea, d.gazeArea);
     fin(c.sharpArea, d.sharpArea); fin(c.gazeSharpArea, d.gazeSharpArea); fin(c.linkGapMs, d.linkGapMs);
-    c.upscaleFactor = roundf(c.upscaleFactor * 100.0f) / 100.0f;
+    if (!c.pixelPercent) c.upscaleFactor = roundf(c.upscaleFactor * 100.0f) / 100.0f;
     c.temporalArea = roundf(c.temporalArea * 100.0f) / 100.0f;
     c.gazeArea = roundf(c.gazeArea * 100.0f) / 100.0f;
     c.sharpArea = roundf(c.sharpArea * 100.0f) / 100.0f;
@@ -236,9 +277,9 @@ void SanitizeConfig(Config &c)
 void PrintConfig(const Config &c)
 {
     LOGI("config: active=%d enabled=%d mode=%s upscaleFactor=%.3f sharpness=%.2f sharpnessArea=%.2f gazeSharpnessArea=%.2f "
-         "fxaa=%s dedupeMs=%.1f tint=%d sharpHistory=%d bilinearEdges=%d followGaze=%d showGaze=%d gazeOffset=%.3f,%.3f",
+         "fxaa=%s dedupeMs=%.1f tint=%d sharpHistory=%d bilinearEdges=%d followGaze=%d showGaze=%d",
          c.active, c.enabled, ModeName(c.mode), c.upscaleFactor, c.sharpness, c.sharpArea, c.gazeSharpArea, FxaaName(c.fxaa), c.dedupeMs, c.tint,
-         c.sharpHistory, c.bilinearEdges, c.gazeFollow, c.gazeShow, c.gazeOffset[0], c.gazeOffset[1]);
+         c.sharpHistory, c.bilinearEdges, c.gazeFollow, c.gazeShow);
     LOGI("config: temporal maxWeight=%.1f clipGamma=%.2f residualTol=%.3f sampleSigma=%.2f minNewWeight=%.3f lkEps=%.4f "
          "searchLambda=%.4f clipReject=%.2f localTrust=%.2f localGate=%.2f localRatio=%.2f temporalArea=%.2f gazeArea=%.2f maxStreams=%d "
          "linkPools=%d linkGapMs=%.1f detectContent=%d probeWindowMs=%d commandLists=%d",
@@ -257,6 +298,7 @@ const char *FxaaName(int f) { return f == kFxaaBefore ? "before" : (f == kFxaaAf
 
 const char *ModeName(Mode m)
 {
+    if (m == Mode::Hybrid) return "hybrid";
     return m == Mode::Temporal ? "temporal" : (m == Mode::Fsr ? "fsr" : "bilinear");
 }
 

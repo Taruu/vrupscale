@@ -1,0 +1,358 @@
+[setup]
+  ok   our dxgi.dll is the one loaded in the process (proxy chain works)
+GPU: NVIDIA GeForce RTX 3080, 10051 MB VRAM, feature level 0xb000
+  ok   D3D11 device + test shaders
+  ok   hooks installed by the DLL's worker thread
+  ok   upscale shaders compiled by the DLL
+  ok   compositor draws recorded into a deferred context (command lists), like SteamVR's
+[hook variants]
+  ok   a deferred context's method bodies were found and hooked (10 beyond the first device's)
+  ok   calls on it reach the hooks exactly once (PS 1, draws 1)
+  ok   immediate-context calls still reach the hooks exactly once (1)
+[bilinear mode, R8G8B8A8_TYPELESS array x2, sRGB views]
+  ok   eye 0: PS t0 holds a 1560x1690 proxy at draw time (expected 1560x1690)
+  ok   eye 0: matches CPU bilinear of the right slice (max 1.3 LSB, 60.7 dB)
+  ok   eye 0: clearly differs from the other slice (7.1 dB)
+  ok   eye 0: alpha preserved (1.000)
+  ok   eye 1: PS t0 holds a 1560x1690 proxy at draw time (expected 1560x1690)
+  ok   eye 1: matches CPU bilinear of the right slice (max 0.6 LSB, 64.4 dB)
+  ok   eye 1: clearly differs from the other slice (7.1 dB)
+  ok   eye 1: alpha preserved (1.000)
+[fsr mode]
+  ok   eye 0: FSR output tracks the bilinear reference (40.3 dB, not identical)
+  ok   eye 0: FSR is sharper than bilinear on edges (gradient energy 0.0352 vs 0.0332)
+  ok   eye 0: FSR uses the right slice (40.3 dB vs other slice 7.1 dB)
+  ok   eye 1: FSR output tracks the bilinear reference (30.8 dB, not identical)
+  ok   eye 1: FSR is sharper than bilinear on edges (gradient energy 0.0693 vs 0.0604)
+  ok   eye 1: FSR uses the right slice (30.8 dB vs other slice 7.0 dB)
+  ok   upscale dispatches happened (2)
+[dedupe]
+  ok   3 back-to-back draws -> 1 upscale (1)
+  ok   after the window expires the texture is refreshed
+[app channel]
+  ok   the DLL opened the app channel
+  ok   status: this process, version 0.7.0, eye texture 1200x1300 listed as upscaled to 1560x1690
+  ok   status names the settings file and the log
+  ok   sharpness/tint from the app apply live, same proxy (applied seq 2)
+  ok   a new upscale factor from the app re-plans the proxy (1800x1950)
+  ok   temporal area from the app is in effect (0.80)
+  ok   shortcut test export present
+  ok   Ctrl+F5: Quality -> Balanced (factor 1.72), the proxy re-planned to 2064x2236
+  ok   Ctrl+F5 cycles the presets and wraps around to Native (2.00 1.00 1.30 1.50 1.72)
+  ok   at Native (1x) the eye texture gets a same-size proxy (1200x1300)
+  ok   Ctrl+F5 from a factor between presets (1.41) goes to the next one up (1.50)
+  ok   Ctrl+F6 switches Sharp history on and off again (off by default: 1 0 1)
+  ok   Ctrl+F7 switches Bilinear edges on and off again (off by default: 0 1 0)
+  ok   Ctrl+F1 twice in quick succession: on again, though the app saved the moment it was off in between (1 0 1, then 1)
+  ok   Ctrl+F7 twice: off again, though the app saved the moment it was on (0, then 0)
+  ok   edits to the settings file by hand still apply (debug tint 1, off 0, back 0 1)
+  ok   an excluded size is left alone ("unticked in the app (excludeSizes)")
+  ok   history reset command accepted
+[state preservation]
+  ok   an upscale ran in the middle of this state
+  ok   PS t0 still holds the proxy after the injected UAV pass
+  ok   CS t0 restored
+  ok   CS u0 restored
+  ok   CS b0 restored
+  ok   CS s0 restored
+  ok   unrelated PS t1 binding untouched
+[rejections]
+  ok   small (overlay-sized) texture is left alone
+  ok   wide (desktop-overlay aspect) texture is left alone
+  ok   compositor-internal (non-shared) texture is left alone
+  ok   internal copy of a shared texture is followed and upscaled
+  ok   followed copy shows the copied content (30.8 dB)
+  ok   rejections were recorded (5)
+[typed sRGB source, bilinear mode]
+  ok   typed sRGB texture substituted
+  ok   sRGB re-encode round trip correct (60.2 dB, max 0.0098 linear, 99.9% within 0.8 LSB)
+[R16G16B16A16_FLOAT source, bilinear mode]
+  ok   float texture substituted
+  ok   HDR values survive the forward/inverse transform (99.9% rel err < 0.0072, max abs 0.0131)
+[debug tint, enabled=0]
+  ok   tint visibly lowers green (G/R 1.008 -> 0.726)
+  ok   enabled=0 leaves the original view bound
+  ok   temporal debug export present
+[temporal: building test scene]
+[temporal: quality vs FSR 1 on a moving sequence (400x440 -> 520x572, 24 frames, 2 eyes)]
+         flow (temporal): background mean err 0.091 px, median 0.091, <0.1px 59%, <0.25px 100%, <0.5px 100% | object mean err 3.449 px, <0.5px 4%
+         flow split: background 100% global (err 0.091 px) / local (err 1.086 px), mean conf 0.98 | object conf 0.13, global 85%
+         region        FSR 1    temporal   (PSNR vs ground truth, dB)
+         background    23.12     24.09
+         grating       19.35     19.97
+         trail         27.06     27.67
+         object        20.16     19.60
+         whole frame   23.08     23.92
+         steadiness    24.13     27.40   (frame-to-frame error change, higher = less shimmer)
+  ok   temporal output is finite and in range
+  ok   temporal beats FSR 1 on steady background (+0.97 dB)
+  ok   temporal recovers detail above the input Nyquist limit (+0.62 dB)
+  ok   temporal is steadier than FSR 1 (+3.28 dB less shimmer)
+  ok   little ghosting behind the moving object with Moving objects on (+0.60 dB)
+  ok   moving object stays recognisable with Moving objects on (-0.56 dB)
+         Moving objects off: object 20.84 dB, trail 28.00 dB, background 24.00 dB
+  ok   Moving objects off: the moving object stays intact (+0.68 dB)
+  ok   Moving objects off: no ghosting behind it (+0.94 dB)
+  ok   Moving objects off: clearly beats FSR 1 on steady background (+0.88 dB)
+         Sharp history on: background 24.79 dB, grating 21.40 dB, steadiness 27.93 dB (off: 24.09, 19.97, 27.40)
+  ok   Sharp history on keeps more fine detail (+1.43 dB on the grating)
+         scene cut: first frame after the cut 24.94 dB (sequence FSR 1 average 23.08 dB)
+  ok   no ghost of the previous scene after a cut (24.94 dB)
+  ok   one temporal stream per eye (2)
+  ok   every new app frame advanced the history exactly once (146 of 146)
+[temporal: foveated (temporalArea=0.6: history in the centre 320x352, blend band 16 px)]
+         region        FSR 1   temporal   foveated   (PSNR vs ground truth, dB)
+         centre        21.93     22.58      22.56
+         blend band    22.00     22.67      22.21
+         periphery     24.02     25.09      24.20
+  ok   foveated output is finite and in range
+  ok   centre as good as whole-image temporal (-0.02 dB)
+  ok   periphery close to FSR 1 (+0.18 dB)
+  ok   no seam: blend band 22.21 dB (FSR 1 22.00, whole-image temporal 22.67 there)
+         Bilinear edges: centre 22.56 dB, blend band 21.75 dB, periphery 23.51 dB (plain bilinear there: 23.51)
+  ok   Bilinear edges: the centre is unchanged (+0.000 dB)
+  ok   Bilinear edges: outside the area it is a bilinear upscale (23.51 dB, bilinear mode 23.51 dB)
+  ok   Bilinear edges: no seam (blend band 21.75 dB; bilinear 20.76, Catmull-Rom edges 22.21 there)
+[FSR 1 in the area only (area 0.6: FSR 1 in the centre 320x352, blend band 16 px)]
+         region        FSR 1 (whole)   FSR 1 in the area   (PSNR vs ground truth, dB)
+         centre         21.93           21.93
+         blend band     22.00           21.91
+         periphery      24.02           24.20
+  ok   FSR 1 in the area: output finite and in range
+  ok   the centre is FSR 1 as over the whole image (+0.000 dB)
+  ok   periphery close to FSR 1 (+0.18 dB)
+  ok   no seam: blend band 21.91 dB
+  ok   inside the area, exactly what FSR 1 gives over the whole image (largest difference 0.0/255)
+  ok   outside it, exactly Temporal's spatial upscale of the edges (largest difference 1.0/255)
+         Bilinear edges: centre 21.93 dB, blend band 21.55 dB, periphery 23.51 dB (plain bilinear there: 23.51)
+  ok   Bilinear edges: the same centre, bilinear outside (23.51 dB, bilinear mode 23.51 dB)
+  ok   debug tint: magenta in the area (G/R 0.69 -> 0.50), blue outside (R/B 1.34 -> 0.96)
+[sharpness area: RCAS beyond the area (area 0.5: 272x288; sharpness area 0.8: 416x464, and all)]
+         FSR 1    sharpness area all, outside the area: RCAS of the plain upscale to within 0.30/255 on average (largest 1.5/255); it changed the plain upscale by 2.49/255 on average
+  ok   FSR 1, sharpness area: output finite and in range
+  ok   FSR 1, sharpness area all: outside the area, FSR 1's RCAS over the spatial upscale (0.30/255 from a CPU RCAS on average)
+  ok   FSR 1, sharpness area: the area itself is unchanged (largest difference 0.0/255)
+  ok   FSR 1, sharpness area 0.8: sharpened inside it as with all (0.0/255), plain outside it (1.0/255)
+         Temporal sharpness area all, outside the area: RCAS of the plain upscale to within 0.30/255 on average (largest 1.5/255); it changed the plain upscale by 2.49/255 on average
+  ok   Temporal, sharpness area: output finite and in range
+  ok   Temporal, sharpness area all: outside the area, FSR 1's RCAS over the spatial upscale (0.30/255 from a CPU RCAS on average)
+  ok   Temporal, sharpness area: the area itself is unchanged (largest difference 0.0/255)
+  ok   Temporal, sharpness area 0.8: sharpened inside it as with all (0.0/255), plain outside it (0.0/255)
+[FXAA before and after the upscale]
+         mode      FXAA     whole frame  grating  steadiness   (PSNR vs ground truth, dB)
+         FSR 1     off         23.08     19.35      24.13
+         FSR 1     before      21.43     16.88      25.08
+         FSR 1     after       21.96     17.46      25.30
+  ok   FSR 1, FXAA before and after: output finite and in range
+  ok   FSR 1: FXAA before and after change the picture (26.0 and 27.9 dB from without)
+  ok   FSR 1: with FXAA before or after, the error stays near that without (-1.65, -1.12 dB)
+         Temporal  off         23.92     19.97      27.40
+         Temporal  before      21.39     16.79      26.46
+         Temporal  after       21.91     17.26      26.51
+  ok   Temporal, FXAA before and after: output finite and in range
+  ok   Temporal: FXAA before and after change the picture (28.8 and 30.6 dB from without)
+  ok   Temporal: with FXAA before or after, the error stays near that without (-2.54, -2.02 dB)
+  ok   FXAA before and after with a raw UNORM source, FSR 1 and Temporal: finite, brightness kept (within 0.28%)
+  ok   FXAA before and after with an HDR float source, FSR 1 and Temporal: finite, brightness kept (within 1.53%)
+[the proxy: written by a new frame's update = repainted from the history]
+  ok   a repaint shows exactly what the new frame's update wrote (RCAS: 0 of 2379520 values differ, worst 0.0000; no sharpening: 0, worst 0.0000)
+[temporal: still scene]
+         still scene  FSR 1 23.17 dB, temporal 23.42 dB
+  ok   with no motion, temporal is close to FSR 1 (+0.25 dB)
+[temporal: repeated and older frames]
+  ok   two re-samples of one app frame: 0 history updates, 2 checks (0, 2)
+  ok   an older app frame shown again does not advance the history
+[temporal: typed sRGB and HDR float sources]
+  ok   typed sRGB source matches the typeless path (23.51 vs 23.51 dB)
+  ok   HDR float source went through the temporal path
+  ok   HDR float source: finite, brightness preserved (0.6320 vs 0.6401)
+[temporal: state preservation]
+  ok   a temporal run happened in the middle of this state
+  ok   immediate context: CS t5 / u3 restored after the passes run before the command list
+  ok   CS t5 / u3 restored after the temporal passes
+  ok   unrelated PS t2 binding untouched
+  ok   PS t0 still holds the proxy
+[temporal: rotating texture pool]
+  ok   3 pool textures per eye -> 2 streams of 3 textures (2 streams: 3, 3)
+  ok   pool: each eye's history saw all 9 frames (9, 9)
+  ok   pool re-filled with one identical frame: every texture shows it (worst 99.0 dB vs the first)
+[temporal passes replayed from command lists vs issued one by one]
+  ok   command lists: every temporal run replayed one (96 of 96, 6 recorded for 6 textures); none when off (0)
+  ok   replayed from command lists = issued one by one, every draw identical (0 of 114216960 values differ, worst 0.0000)
+[swapchain drawn every frame, like SteamVR: 3 textures per eye, each app frame shown twice]
+  ok   an eye's 3 textures share one history (newest streams: 3 and 3 textures)
+  ok   history updates = new app frames, not draws (13 and 13 updates for 13 frames; 72 draws each)
+  ok   pass timing: new frames' updates averaged apart from the checks of frames already processed (1 updates timed, 0.141 ms each; 7 checks, 0.041 ms each)
+  ok   the newest texture shows the newest frame (23.54 dB vs 18.81 dB against the previous frame)
+  ok   FSR 1 upscales only changed textures (16 upscales for 12 new eye frames, 72 draws)
+  ok   FSR 1: the newest texture shows the newest frame (23.13 dB vs 19.84 dB)
+[resolution lowered: 3 textures per eye of different sizes, the game renders into their top-left corner]
+  ok   content and eye-pool debug exports present
+         one history per eye after 15 frames (100 ms windows)
+  ok   the 400x440 picture is found in the corner of the larger textures (the 400x440 one is used whole)
+  ok   that takes few frames (15)
+  ok   each eye's 3 textures of different sizes share one history (2 histories, 3..3 textures)
+  ok   both eyes temporal, none held on FSR 1 (2 eyes, 0 mixed)
+  ok   the app is told: eye texture 464x510 renders 400x440 -> 520x572 (2 eyes, 0 mixed)
+  ok   one history update per new frame per eye (24 for 12 frames)
+         displayed frames vs ground truth: temporal 23.70 dB, FSR 1 22.64 dB; closest temporal frame to FSR 1: 30.3 dB
+  ok   no displayed frame fell back to FSR 1 (closest 30.3 dB)
+  ok   temporal beats FSR 1 through the resized pool (+1.05 dB)
+         smaller picture followed after 28 frames
+  ok   a smaller picture (360x396) is followed in all three textures
+  ok   ... and they share one history per eye again (2 histories, 3..3 textures, 0 mixed)
+  ok   the newest frame is shown at the new size (23.32 dB vs 16.59 dB against the previous)
+  ok   a still scene with one small moving thing keeps the picture size (360x396, 2 changes before, 2 after)
+  ok   an unticked size that SteamVR shows in turn with the upscaled ones is upscaled too (one history per eye after 2 frames, 0 mixed)
+  ok   unticking every size the eye uses leaves them alone, and they stay that way (after 4 frames: still left alone)
+[3 textures per eye holding pictures of different sizes]
+  ok   both eyes are held on FSR 1 (2)
+  ok   every frame is upscaled spatially, none temporally (64 spatial upscales, 0 history updates for 10 frames)
+[FSR 1 and bilinear when the game renders into the corner of a larger texture]
+  ok   content debug export present
+  ok   the 400x440 picture is found in the corner of the 800x880 textures (13 frames)
+  ok   FSR 1 in the area: the picture in the corner is upscaled as on its own (largest difference 1.0/255)
+  ok   FSR 1 over the whole picture: the picture in the corner is upscaled as on its own (largest difference 0.0/255)
+  ok   bilinear: the picture in the corner is upscaled as on its own (largest difference 1.0/255)
+         GPU ms per new frame and eye (area 0.6): FSR 1 0.051 for the picture alone, 0.053 in the corner; temporal 0.130, 0.125
+  ok   FSR 1 costs about the picture's size, not the texture's (1.02x)
+[preset switch: the game's picture changes size in the same textures (default 500 ms windows)]
+  ok   content and eye-pool debug exports, and the app's channel, present
+         start: 400x440 found in all six textures after 1828 ms (61 frames)
+  ok   the 400x440 picture is found in all three textures of each eye
+         smaller, no notice             348x383 followed after  5062 ms (131 frames);  0 draws on FSR 1, reported 0 times; eye 0 shows 20.65 dB in the first 8 frames, 20.80 dB 16 frames later
+         larger, with the app's notice  400x440 followed after   313 ms ( 29 frames);  4 draws on FSR 1, reported 0 times; eye 0 shows 23.02 dB in the first 8 frames, 23.89 dB 16 frames later
+         smaller, notice 300 ms ahead   348x383 followed after   656 ms ( 36 frames);  0 draws on FSR 1, reported 0 times; eye 0 shows 20.63 dB in the first 8 frames, 20.23 dB 16 frames later
+         larger, no notice              400x440 followed after   328 ms ( 29 frames);  4 draws on FSR 1, reported 0 times; eye 0 shows 23.01 dB in the first 8 frames, 23.79 dB 16 frames later
+  ok   every switch is followed in all six textures, one history per eye
+  ok   a smaller picture: each eye's textures take it together, no draw on FSR 1 (0 and 0 draws)
+  ok   a larger picture: FSR 1 at most until each texture had a frame of it (4 and 4 draws)
+  ok   the app is never told "Temporal paused" during the switches (0)
+  ok   with the app's notice a smaller picture is found much sooner (656 ms vs 5062 ms)
+  ok   with the app's notice a larger picture is taken at once (313 ms)
+[eye tracking: the temporal area follows the gaze]
+  ok   no eye tracker: the area stays centred (status: no source)
+  ok   test: Bigscreen's shared gaze data stand-in created
+  ok   the eye tracking data is found and live (0 samples/s)
+         eye 0: area 208x240 at (221,109), expected (221,109)
+         eye 1: area 208x240 at (221,109), expected (221,109)
+  ok   looking right and up moves the area there, in both eyes
+  ok   a small eye movement leaves the area alone (dead zone)
+         whole frame: fixed centre 23.43 dB, gaze jumping +-0.25 every 4 frames 23.22 dB
+  ok   with the area jumping after the gaze, the picture stays right (-0.21 dB vs a fixed area)
+         area 0.3, pyramid around the area / over the whole image: fixed 23.03 / 23.03 dB (last frames 99.0 dB apart), jumping 23.20 / 23.22 dB
+  ok   building the pyramid only around a fixed area changes nothing (+0.000 dB)
+  ok   ... and little with the area jumping after the gaze (-0.015 dB)
+  ok   FSR 1 mode: the area (40% while following, 208x240) sits around the gaze (FSR 1 there: largest difference 0.0/255; the cheap upscale just beside it: 0.0109 mean difference)
+  ok   a repaint of a repeated frame keeps the area where its history is (39.4 dB vs before)
+  ok   calibrating: the cross is drawn straight ahead (1.00 1.00 0.85)
+         Calibration complete.
+  ok   calibration measures the offset (0.120, -0.080) and publishes it for the app
+  ok   calibrated: looking straight ahead puts the area in the centre
+  ok   the gaze ring is drawn where the gaze is (0.25 1.00 0.35)
+  ok   a calibration with a restless gaze fails and keeps the offset ("Calibration failed: the gaze moved. Keep looking at the cross until it goes.")
+  ok   patch fsr 0.40: finite, peripheral matches source (worst MAE 0.01116)
+  ok   patch fsr 0.40: isolated reconstruction, composition, aligned local work and cache policy
+  ok   patch hybrid 0.40: finite, peripheral matches source (worst MAE 0.01116)
+  ok   patch hybrid 0.40: isolated reconstruction, composition, aligned local work and cache policy
+  ok   patch repeated frame never advances GPU history
+  ok   patch hybrid 0.50: finite, peripheral matches source (worst MAE 0.01116)
+  ok   patch hybrid 0.50: isolated reconstruction, composition, aligned local work and cache policy
+  ok   patch repeated frame never advances GPU history
+  ok   patch hybrid 0.60: finite, peripheral matches source (worst MAE 0.01116)
+  ok   patch hybrid 0.60: isolated reconstruction, composition, aligned local work and cache policy
+  ok   patch repeated frame never advances GPU history
+  ok   stale tracking returns both eyes to fixed center
+  ok   stable samples resume tracking in both eyes
+[temporal: Native (1x): 400x440 processed at its own size]
+         region        FSR 1    temporal   (PSNR vs a 4x4-supersampled render, dB)
+         background    30.34     34.10
+         grating       24.38     29.51
+         steadiness    32.81     34.91
+  ok   at 1x the eye texture is still processed, at its own size (400x440)
+  ok   1x temporal output is finite and in range
+  ok   1x temporal anti-aliases: background +3.76 dB, fine detail +5.14 dB over FSR 1 at 1x
+  ok   1x temporal is steadier (+2.09 dB)
+  ok   temporal streams released with their textures (0 left)
+[performance: 1561x1735 x2 -> 2014x2238, sustained load, 60 frames per mode after 1.5 s warm-up]
+         (game load per frame: 8405 iterations, calibrated to ~5 ms)
+         mode                    GPU ms per frame (both eyes)   added by the upscaler (median)
+         off                     mean  0.071  median  0.058    (compositor draws only)
+         bilinear                mean  0.174  median  0.150    +0.091 ms
+         fsr, whole image        mean  0.596  median  0.596    +0.538 ms
+         fsr, area 0.6           mean  0.404  median  0.378    +0.319 ms
+           + sharpness area all  mean  0.568  median  0.551    +0.493 ms
+         temporal, whole image   mean  1.247  median  1.108    +1.050 ms
+         temporal, area 0.6      mean  0.683  median  0.635    +0.577 ms
+           + bilinear edges      mean  0.617  median  0.599    +0.541 ms
+           + sharpness area all  mean  0.931  median  0.774    +0.716 ms
+           + GPU timing          mean  0.672  median  0.641    +0.583 ms
+         temporal passes at area 0.6, GPU ms per eye (sum 0.331):
+           luma+decide    0.027   8.0%
+           pyramid        0.018   5.5%
+           search         0.010   3.1%
+           lucas-kanade   0.025   7.4%
+           global fit     0.025   7.6%
+           refine         0.017   5.1%
+           accumulate     0.089  26.9%
+           output         0.109  32.8%
+           copy           0.011   3.4%
+  ok   per-pass GPU timing collected (9 pass groups)
+  ok   temporal path timed (1.108 / 0.635 ms per frame, both eyes)
+  ok   every timed frame was a full temporal update on both eyes (120 and 120 of 120)
+         foveation (area 0.6) costs 55% of whole-image temporal
+         bilinear edges (area 0.6): -0.036 ms per frame (-6%)
+         sharpness area all (area 0.6): FSR 1 +0.173 ms per frame (+54%), temporal +0.139 ms (+24%)
+         vrupscale's own GPU timing, per-pass included (area 0.6): +0.006 ms per frame (+1.1%)
+  ok   foveated temporal is cheaper than whole-image temporal (0.577 vs 1.050 ms)
+         FSR 1 in the area (0.6) costs 59% of whole-image FSR 1
+  ok   FSR 1 in the area only is cheaper than over the whole image (0.319 vs 0.538 ms)
+[performance: 2756x2756 x2 -> 3555x3555, sustained load, 60 frames per mode after 1.5 s warm-up]
+         (game load per frame: 30748 iterations, calibrated to ~5 ms)
+         mode                    GPU ms per frame (both eyes)   added by the upscaler (median)
+         off                     mean  0.157  median  0.158    (compositor draws only)
+         bilinear                mean  0.389  median  0.389    +0.231 ms
+         fsr, whole image        mean  1.892  median  1.667    +1.509 ms
+         fsr, area 0.6           mean  1.178  median  1.051    +0.893 ms
+           + sharpness area all  mean  1.610  median  1.526    +1.368 ms
+         temporal, whole image   mean  2.933  median  2.796    +2.638 ms
+         temporal, area 0.6      mean  1.623  median  1.554    +1.397 ms
+           + bilinear edges      mean  1.600  median  1.445    +1.287 ms
+           + sharpness area all  mean  2.114  median  1.939    +1.782 ms
+           + GPU timing          mean  1.675  median  1.559    +1.401 ms
+         temporal passes at area 0.6, GPU ms per eye (sum 0.756):
+           luma+decide    0.045   6.0%
+           pyramid        0.029   3.8%
+           search         0.013   1.7%
+           lucas-kanade   0.057   7.6%
+           global fit     0.042   5.5%
+           refine         0.030   3.9%
+           accumulate     0.230  30.4%
+           output         0.293  38.8%
+           copy           0.018   2.4%
+  ok   per-pass GPU timing collected (9 pass groups)
+  ok   temporal path timed (2.796 / 1.554 ms per frame, both eyes)
+  ok   every timed frame was a full temporal update on both eyes (120 and 120 of 120)
+         foveation (area 0.6) costs 53% of whole-image temporal
+         bilinear edges (area 0.6): -0.110 ms per frame (-8%)
+         sharpness area all (area 0.6): FSR 1 +0.475 ms per frame (+53%), temporal +0.385 ms (+28%)
+         vrupscale's own GPU timing, per-pass included (area 0.6): +0.004 ms per frame (+0.3%)
+  ok   foveated temporal is cheaper than whole-image temporal (1.397 vs 2.638 ms)
+         FSR 1 in the area (0.6) costs 59% of whole-image FSR 1
+  ok   FSR 1 in the area only is cheaper than over the whole image (0.893 vs 1.509 ms)
+[D3D11 device replacement]
+GPU: NVIDIA GeForce RTX 3080, 10051 MB VRAM, feature level 0xb000
+  ok   second D3D11 device
+  ok   second device uses a deferred context
+  ok   first device processes Hybrid
+  ok   switching devices resets stereo history
+  ok   original device resumes with fresh history
+  ok   standard suite did not load a DLSS, NVOFA or TensorRT runtime
+[lifetime]
+  ok   no live view entries after the app's views are released (0)
+  ok   no live proxy textures after the app's textures are released (0)
+  ok   deferred release queue drained (0)
+  ok   no live temporal histories (0)
+
+stats: ps=27372 subs=12330 upscales=10773 rejects=14 copiesMarked=1
+RESULT: 214 passed, 0 failed

@@ -63,6 +63,20 @@ static void __stdcall RemoveKey(const char *sec, const char *key, int *err)
 // SteamVR's global resolution ("steamvr" section): STUB_SCALE (default 1.0), STUB_MANUAL (default 1)
 static int g_globInit = 0, g_manual = 1;
 static float g_scale = 1.0f;
+static void ReadDisk(void) {
+    char p[512];
+    if (GetEnvironmentVariableA("STUB_GLOBAL",p,sizeof(p))) {
+        FILE *f=fopen(p,"rb");
+        if(f) { fscanf(f,"%f %d",&g_scale,&g_manual); fclose(f); }
+    }
+}
+static void SaveDisk(void) {
+    char p[512];
+    if (GetEnvironmentVariableA("STUB_GLOBAL",p,sizeof(p))) {
+        FILE *f=fopen(p,"wb");
+        if(f) { fprintf(f,"%.9g %d\n",g_scale,g_manual); fclose(f); }
+    }
+}
 static void GlobInit(void)
 {
     char b[64];
@@ -73,28 +87,31 @@ static void GlobInit(void)
 }
 static void __stdcall SetBool(const char *sec, const char *key, bool v, int *err)
 {
-    GlobInit();
+    GlobInit(); ReadDisk();
+    if (Env("STUB_FAIL_BOOL",0)) { *err=2; return; }
     Log("SetBool %s %s %d", sec, key, (int)v);
     if (!strcmp(key, "supersampleManualOverride")) g_manual = v;
+    SaveDisk();
     if (err) *err = 0;
 }
 static bool __stdcall GetBool(const char *sec, const char *key, int *err)
 {
-    GlobInit();
+    GlobInit(); ReadDisk();
     Log("GetBool %s %s -> %d", sec, key, g_manual);
     if (err) *err = 0;
     return g_manual != 0;
 }
 static void __stdcall SetFloat(const char *sec, const char *key, float v, int *err)
 {
-    GlobInit();
+    GlobInit(); ReadDisk();
     Log("SetFloat %s %s %.4f", sec, key, v);
     if (!strcmp(key, "supersampleScale")) g_scale = v;
+    SaveDisk();
     if (err) *err = 0;
 }
 static float __stdcall GetFloat(const char *sec, const char *key, int *err)
 {
-    GlobInit();
+    GlobInit(); ReadDisk();
     Log("GetFloat %s %s -> %.4f", sec, key, g_scale);
     if (err) *err = 0;
     return g_scale;
@@ -124,7 +141,7 @@ static bool __stdcall PollNextEvent(void *ev, uint32_t size)
     return true;
 }
 static void __stdcall AcknowledgeQuit(void) { Log("AcknowledgeQuit_Exiting"); }
-static void *g_system[48] = { 0, 0, (void *)ProjectionRaw };
+static void *g_system[50] = { 0, 0, (void *)ProjectionRaw };
 
 // IVRApplications_008: one application (the app's), state in STUB_APP_FILE ("installed auto binary")
 // so it lasts between runs; STUB_APP_FILE missing = not installed.
@@ -246,8 +263,35 @@ static bool __stdcall GetAutoLaunch(const char *key)
 }
 static void *g_apps[40] = { (void *)AddManifest, (void *)RemoveManifest, (void *)IsInstalled };
 
+static void __stdcall Target(uint32_t *w,uint32_t *h) { *w=1200; *h=1300; }
+static float __stdcall Hz(uint32_t dev,int prop,int *err) { *err=0; return 90; }
+static const char *__stdcall Version(void) { return "2.15.0-test"; }
+static uint32_t __stdcall ScenePid(void) { return Env("STUB_PID",42); }
+static uint32_t __stdcall AppPid(const char *key) { return Env("STUB_OWNER",ScenePid()); }
+static bool __stdcall IsOverlay(const char *key,int prop,int *err) { *err=Env("STUB_PROP_ERR",0); return Env(prop==63 ? "STUB_INTERNAL" : "STUB_OVERLAY",0); }
+static bool __stdcall Dashboard(void) { return Env("STUB_DASHBOARD",0); }
+static int __stdcall Key(uint32_t pid,char *key,uint32_t n) {
+    char path[512];
+    if (GetEnvironmentVariableA("STUB_SCENE_FILE",path,sizeof(path))) {
+        FILE *f=fopen(path,"rb");
+        if (!f) return 101;
+        char *out=fgets(key,n,f); fclose(f); return !out;
+    }
+    DWORD len=GetEnvironmentVariableA("STUB_KEY",key,n);
+    return !len || len>=n;
+}
+static void *overlay[71]={0};
+
 __declspec(dllexport) uint32_t VR_InitInternal2(int *err, int type, const char *info)
 {
+    g_system[0]=(void*)Target;
+    g_system[23]=(void*)Hz;
+    g_system[49]=(void*)Version;
+    g_apps[5]=(void*)Key;
+    g_apps[12]=(void*)AppPid;
+    g_apps[15]=(void*)IsOverlay;
+    g_apps[30]=(void*)ScenePid;
+    overlay[70]=(void*)Dashboard;
     g_system[30] = (void *)PollNextEvent;
     g_system[47] = (void *)AcknowledgeQuit;
     g_apps[13] = (void *)AppErrName;
@@ -267,6 +311,7 @@ __declspec(dllexport) void *VR_GetGenericInterface(const char *ver, int *err)
     Log("VR_GetGenericInterface %s", ver);
     if (err) *err = 0;
     if (!g_init) return NULL;
+    if (strcmp(ver,"FnTable:IVROverlay_029")==0) return Env("STUB_MISSING_OVERLAY",0) ? NULL : overlay;
     if (strcmp(ver, "FnTable:IVRSettings_003") == 0) return (void *)g_table;
     if (strcmp(ver, "FnTable:IVRSystem_026") == 0) return (void *)g_system;
     if (strcmp(ver, "FnTable:IVRApplications_008") == 0) return (void *)g_apps;

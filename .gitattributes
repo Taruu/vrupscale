@@ -1,2 +1,7 @@
 # the compiled shaders (tools/shaders.sh): binary, no text diffs
 src/gen/shaders.bin binary
+*.sh text eol=lf
+*.cmd text eol=crlf
+*.csv text eol=lf
+*.zip binary
+*.png binary

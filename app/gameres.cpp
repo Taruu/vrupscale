@@ -150,13 +150,16 @@ bool EditSection(std::string &text, const char *section, const std::vector<std::
 
 bool WriteSettingsText(const std::wstring &file, const std::string &text, bool existed, std::wstring &error)
 {
-    const std::wstring backup = file + L".vrupscale-backup";
-    if (existed && GetFileAttributesW(backup.c_str()) == INVALID_FILE_ATTRIBUTES) CopyFileW(file.c_str(), backup.c_str(), TRUE);
-    const std::wstring tmp = file + L".vrupscale-tmp";
+    const std::wstring backup = file + L".vrupscalenext-backup";
+    if (existed && GetFileAttributesW(backup.c_str())==INVALID_FILE_ATTRIBUTES && !CopyFileW(file.c_str(),backup.c_str(),TRUE)) {
+        error=L"Cannot back up the offline settings. No changes made.";
+        return false;
+    }
+    const std::wstring tmp = file + L".vrupscalenext-tmp";
     HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     DWORD wr = 0;
     bool ok = f != INVALID_HANDLE_VALUE && WriteFile(f, text.data(), (DWORD)text.size(), &wr, nullptr) && wr == text.size();
-    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    if (f != INVALID_HANDLE_VALUE) { ok=ok && FlushFileBuffers(f); CloseHandle(f); }
     ok = ok && MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     if (!ok) {
         DeleteFileW(tmp.c_str());
@@ -183,13 +186,13 @@ bool SetViaFile(const std::wstring &file, const char *appKey, const GameResJob &
         return false;
     }
     r.before = before;
-    const std::wstring backup = file + L".vrupscale-backup";
+    const std::wstring backup = file + L".vrupscalenext-backup";
     if (exists && GetFileAttributesW(backup.c_str()) == INVALID_FILE_ATTRIBUTES) CopyFileW(file.c_str(), backup.c_str(), TRUE);
-    const std::wstring tmp = file + L".vrupscale-tmp";
+    const std::wstring tmp = file + L".vrupscalenext-tmp";
     HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     DWORD wr = 0;
     bool ok = f != INVALID_HANDLE_VALUE && WriteFile(f, text.data(), (DWORD)text.size(), &wr, nullptr) && wr == text.size();
-    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    if (f != INVALID_HANDLE_VALUE) { ok=ok && FlushFileBuffers(f); CloseHandle(f); }
     ok = ok && MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     if (!ok) {
         DeleteFileW(tmp.c_str());
@@ -315,93 +318,174 @@ int ReadGameResolutionFile(const std::wstring &file, const char *appKey)
     return ValueIn(root, appKey);
 }
 
-// SteamVR's global render resolution ("steamvr" section): the scale applies live to the running
-// game, which the per-application value does not (SteamVR stores that one, but applies it when the
-// game starts, or while its settings window is open).
+// A single owner (the controller mutex) serializes mutations. The journal lives outside
+// the profile so a crash, game switch or removed profile cannot hide an outstanding change.
+namespace {
+struct Journal {
+    GlobalRes original{};
+    float applied = 0;
+    bool committed = false;
+};
+std::wstring JournalPath() { return DataDir(false) + L"\\resolution.pending"; }
+
+bool SaveJournal(const Journal &j)
+{
+    char raw[120];
+    int n = snprintf(raw, sizeof(raw), "VRN1 %.9g %d %.9g %d\n", j.original.scale,
+                     (int)j.original.manual, j.applied, (int)j.committed);
+    const auto path = JournalPath(), tmp = path + L".tmp";
+    HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD wrote = 0;
+    bool ok = WriteFile(f, raw, n, &wrote, nullptr) && wrote == (DWORD)n && FlushFileBuffers(f);
+    CloseHandle(f);
+    return ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+
+bool LoadJournal(Journal &j)
+{
+    std::string raw;
+    int manual, committed;
+    char extra;
+    if (!ReadAll(JournalPath(), raw) || sscanf(raw.c_str(),"VRN1 %f %d %f %d %c",
+            &j.original.scale,&manual,&j.applied,&committed,&extra) != 4 ||
+        !(j.original.scale >= .05f && j.original.scale <= 10 && j.applied >= .2f && j.applied <= 5) ||
+        (unsigned)manual > 1 || (unsigned)committed > 1) return false;
+    j.original.manual = manual;
+    j.committed = committed;
+    return true;
+}
+bool ReadGlobal(SettingsFnTable *s, GlobalRes &v)
+{
+    int a=0, b=0;
+    v.scale = s->GetFloat("steamvr","supersampleScale",&a);
+    v.manual = s->GetBool("steamvr","supersampleManualOverride",&b);
+    return !a && !b && v.scale >= .05f && v.scale <= 10;
+}
+bool SameScale(float a, float b) { return fabsf(a-b) < .00005f; }
+}
+
+bool ResolutionPending() { return GetFileAttributesW(JournalPath().c_str()) != INVALID_FILE_ATTRIBUTES; }
+
 GlobalResResult SetGlobalResolution(const char *appKey, const GlobalResJob &job)
 {
     GlobalResResult r;
-    r.job = job;
-    r.base = job.base;
+    Journal j;
+    const bool pending = ResolutionPending();
+    if (job.restore && !pending) { r.ok = true; return r; }
+    if (pending && !LoadJournal(j)) {
+        r.error = L"Unreadable resolution journal. No changes made.";
+        return r;
+    }
     const bool running = IsSteamVRRunning() || EnvW(L"VRUPSCALE_TEST_STEAMVR_RUNNING") == L"1";
-    r.viaApi = running;
-    if (!running) {
-        if (!job.restore) {
-            r.error = L"SteamVR isn't running";
-            return r;
-        }
-        // put it back in the settings file, for the next time SteamVR starts
-        const std::wstring file = SteamVrSettingsFile();
-        std::string text;
-        const bool exists = !file.empty() && GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES;
-        if (file.empty() || (exists && !ReadAll(file, text))) {
-            r.error = L"SteamVR's settings file wasn't found";
-            return r;
-        }
-        char scale[32];
-        snprintf(scale, sizeof(scale), "%.4f", job.base.scale);
-        if (!EditSection(text, "steamvr", { { "supersampleScale", scale }, { "supersampleManualOverride", job.base.manual ? "true" : "false" } })) {
-            r.error = L"SteamVR's settings file isn't in the expected format";
-            return r;
-        }
-        r.ok = WriteSettingsText(file, text, exists, r.error);
-        return r;
-    }
+    GlobalRes cur;
+    std::wstring file;
+    std::string text;
     VrSession vr;
-    if (!vr.Open(r.error)) return r;
-    SettingsFnTable *s = (SettingsFnTable *)vr.Interface("FnTable:IVRSettings_003");
-    if (!s) {
-        r.error = kNoSettings;
+    SettingsFnTable *s = nullptr;
+    if (running) {
+        if (!vr.Open(r.error)) return r;
+        s = (SettingsFnTable *)vr.Interface("FnTable:IVRSettings_003");
+        if (!s || !s->GetFloat || !s->GetBool || !s->SetFloat || !s->SetBool || !s->GetInt32 || !ReadGlobal(s, cur)) {
+            r.error = L"Could not read both SteamVR resolution settings.";
+            return r;
+        }
+    } else {
+        if (!job.restore) { r.error = L"SteamVR stopped."; return r; }
+        file = SteamVrSettingsFile();
+        JVal root;
+        JVal *sec = !file.empty() && ReadAll(file,text) && Parse(text,root) ? root.Find("steamvr") : nullptr;
+        JVal *scale = sec ? sec->Find("supersampleScale") : nullptr;
+        JVal *mode = sec ? sec->Find("supersampleManualOverride") : nullptr;
+        if (!scale || scale->kind!=JVal::Num || !mode || mode->kind!=JVal::Lit ||
+            (mode->raw!="true" && mode->raw!="false")) {
+            r.error = L"Cannot verify the offline values. Retry after SteamVR starts.";
+            return r;
+        }
+        char *end;
+        cur.scale=strtof(scale->raw.c_str(),&end);
+        if (*end || !(cur.scale>=.05f && cur.scale<=10)) {
+            r.error=L"Invalid offline scale. No changes made.";
+            return r;
+        }
+        cur.manual = mode->raw == "true";
+    }
+    if (job.restore) {
+        // With a committed change any different pair is an independent edit. In the
+        // prepare phase a crash can also leave only the first (scale) write applied.
+        const bool original = SameScale(cur.scale,j.original.scale) && cur.manual == j.original.manual;
+        const bool owned = SameScale(cur.scale,j.applied) && (cur.manual || (!j.committed && cur.manual==j.original.manual));
+        if (!original && !owned) {
+            r.conflict = true;
+            r.error = L"External resolution edit detected. Preserved the current settings.";
+        } else if (!original) {
+            if (s) {
+                int err=0;
+                // Make recovery itself restartable, including a partial restoration.
+                j.committed = false;
+                if (!SaveJournal(j)) { r.error=L"Cannot prepare restoration."; return r; }
+                // If applying the manual flag failed, the scale can still be recovered
+                // without another write to that same unavailable flag.
+                if (cur.manual!=j.original.manual)
+                    s->SetBool("steamvr","supersampleManualOverride",j.original.manual,&err);
+                if (!err && !SameScale(cur.scale,j.original.scale))
+                    s->SetFloat("steamvr","supersampleScale",j.original.scale,&err);
+                GlobalRes after;
+                if (err || !ReadGlobal(s,after) || after.manual!=j.original.manual || !SameScale(j.original.scale,after.scale)) {
+                    r.error = L"SteamVR has not confirmed restoration. Recovery is pending.";
+                    return r;
+                }
+            } else {
+                char number[48];
+                snprintf(number,sizeof(number),"%.9g",j.original.scale);
+                std::string check;
+                if (!ReadAll(file,check) || check != text || IsSteamVRRunning() ||
+                    !EditSection(text,"steamvr",{{"supersampleScale",number},{"supersampleManualOverride",j.original.manual?"true":"false"}}) ||
+                    !WriteSettingsText(file,text,true,r.error)) {
+                    if (r.error.empty()) r.error=L"SteamVR settings changed. Retry restoration.";
+                    return r;
+                }
+            }
+        }
+        if (!DeleteFileW(JournalPath().c_str())) { r.error=L"Could not clear recovery journal."; return r; }
+        r.ok = !r.conflict;
         return r;
     }
-    int e = 0;
-    if (job.restore) {
-        s->SetFloat("steamvr", "supersampleScale", job.base.scale, &e);
-        int e2 = 0;
-        s->SetBool("steamvr", "supersampleManualOverride", job.base.manual, &e2);
-        r.ok = e == 0 && e2 == 0;
-    } else {
-        if (!job.haveBase) {   // what the user had: put back when vrupscale stops managing it
-            int e1 = 0, e2 = 0;
-            const float sc = s->GetFloat("steamvr", "supersampleScale", &e1);
-            const bool manual = s->GetBool("steamvr", "supersampleManualOverride", &e2);
-            r.base.scale = (e1 == 0 && sc > 0.05f && sc < 10.0f) ? sc : 1.0f;
-            r.base.manual = e2 == 0 && manual;
-        }
-        int ea = 0;
-        const int32_t app = s->GetInt32(appKey, kKey, &ea);
-        r.perApp = (ea == 0 && app > 0) ? (int)app : 100;
-        // The game's resolution = global x its own per-application value, and what it would get
-        // with the user's global value (Auto counts as 100%) is the target: lowering the global
-        // value by `target` makes the game render that share of it, whatever its own value is
-        // (read for the record only; changing it changes the target).
-        const float base = r.base.manual ? r.base.scale : 1.0f;
-        r.applied = std::max(0.2f, std::min(5.0f, base * job.target));
-        s->SetBool("steamvr", "supersampleManualOverride", true, &e);
-        int e2 = 0;
-        s->SetFloat("steamvr", "supersampleScale", r.applied, &e2);
-        r.ok = e == 0 && e2 == 0;
+    if (pending) {
+        // Do not reapply or compound. Caller restores before changing factors.
+        r.ok = j.committed && cur.manual && SameScale(cur.scale,j.applied) &&
+               SameScale(j.original.scale * job.target,j.applied);
+        if (!r.ok) r.error = L"Global settings changed or recovery is pending.";
+        r.applied = j.applied;
+        return r;
     }
-    if (!r.ok) {
-        const char *name = s->GetSettingsErrorNameFromEnum ? s->GetSettingsErrorNameFromEnum(e) : nullptr;
-        r.error = Fmt(L"SteamVR refused the change (%s)", name ? Widen(name).c_str() : Fmt(L"error %d", e).c_str());
+    if (!s || job.checkOnly) { r.error=L"No active resolution change."; return r; }
+    j.original = cur;
+    r.applied = j.applied = cur.scale * job.target;
+    if (!(j.applied >= .2f && j.applied <= 5 && job.target > 0 && job.target < 1)) {
+        r.error = L"Scale outside supported range. Use manual resolution.";
+        return r;
     }
+    int err=0;
+    const int multiplier = s->GetInt32(appKey,kKey,&err);
+    if (err && err != 5) { r.error = L"Cannot verify per-game multiplier."; return r; }
+    r.perApp = err ? 100 : multiplier;
+    if (!SaveJournal(j)) { r.error = L"Could not save recovery data. Resolution unchanged."; return r; }
+    GlobalRes checked;
+    if (!ReadGlobal(s,checked) || checked.manual != cur.manual || !SameScale(cur.scale,checked.scale)) {
+        r.error = L"SteamVR settings changed while preparing the request.";
+        return r;
+    }
+    err = 0;
+    s->SetFloat("steamvr","supersampleScale",j.applied,&err);
+    if (!err && !cur.manual) s->SetBool("steamvr","supersampleManualOverride",true,&err);
+    j.committed = true;
+    r.ok = !err && ReadGlobal(s,checked) && checked.manual && SameScale(checked.scale,j.applied) && SaveJournal(j);
+    if (!r.ok) r.error = L"SteamVR did not confirm both settings. Restoring.";
     return r;
 }
 
-bool VRChatRunning()
-{
-    const std::wstring t = EnvW(L"VRUPSCALE_TEST_VRCHAT_FLAG");   // self-test: a file that stands for the process
-    if (!t.empty()) return GetFileAttributesW(t.c_str()) != INVALID_FILE_ATTRIBUTES;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return false;
-    PROCESSENTRY32W pe = { sizeof(pe) };
-    bool running = false;
-    for (BOOL ok = Process32FirstW(snap, &pe); ok && !running; ok = Process32NextW(snap, &pe))
-        running = _wcsicmp(pe.szExeFile, L"VRChat.exe") == 0;
-    CloseHandle(snap);
-    return running;
-}
 
 GameResResult SetGameResolution(const char *appKey, const GameResJob &job)
 {

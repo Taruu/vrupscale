@@ -21,6 +21,8 @@
 
 namespace vu {
 
+bool g_testGaze = false;
+
 namespace {
 
 #pragma pack(push, 8)
@@ -45,6 +47,7 @@ DWORD g_lastOpenTry = 0;
 bool g_loggedOpen = false;
 
 BeyondGaze g_last = {};
+unsigned g_streak = 0;
 bool g_have = false;                 // a usable sample has arrived
 float g_x = 0, g_y = 0;              // its direction as tangents (raw, before calibration)
 LONGLONG g_sampleQpc = 0;            // when it arrived
@@ -80,7 +83,9 @@ bool OpenMap()
     const DWORD t = GetTickCount();
     if (g_lastOpenTry && t - g_lastOpenTry < 1000) return false;   // look again once a second
     g_lastOpenTry = t;
-    g_map = OpenFileMappingW(FILE_MAP_READ, FALSE, kMapName);
+    wchar_t scope[128];
+    swprintf(scope, 128, L"Local\\VRUpscaleNext.gaze.test.%lu", GetCurrentProcessId());
+    g_map = OpenFileMappingW(FILE_MAP_READ, FALSE, g_testGaze ? scope : kMapName);
     if (!g_map) return false;
     g_view = (const volatile BeyondGaze *)MapViewOfFile(g_map, FILE_MAP_READ, 0, 0, 0);
     MEMORY_BASIC_INFORMATION mbi = {};
@@ -89,7 +94,7 @@ bool OpenMap()
         return false;
     }
     if (!g_loggedOpen) {
-        LOGI("eyes: reading Bigscreen Beyond eye tracking (%ls)", kMapName);
+        LOGI("eyes: reading %s", g_testGaze ? "test gaze" : "Bigscreen Beyond eye tracking");
         g_loggedOpen = true;
     }
     return true;
@@ -99,7 +104,7 @@ bool OpenMap()
 bool Tangents(float x, float y, float z, float *tx, float *ty)
 {
     const float len = sqrtf(x * x + y * y + z * z);
-    if (!(len > 1e-4f)) return false;
+    if (!(len > 1e-4f) || !isfinite(len)) return false;
     const float fz = fabsf(z) / len;   // forward, whichever sign the tracker uses for it
     if (fz < 0.3f) return false;       // more than ~70 degrees off: not a real gaze
     *tx = (x / len) / fz;
@@ -114,7 +119,10 @@ void Poll(LONGLONG now)
     memcpy(&s, (const void *)g_view, sizeof(s));
     if (memcmp(&s, &g_last, sizeof(s)) == 0) return;   // nothing new
     g_last = s;
-    if (s.valid != 1) return;
+    if (s.valid!=1 || !isfinite(s.confidence) || !isfinite(s.leftClosed) || !isfinite(s.rightClosed)) {
+        g_streak=0;
+        return;
+    }
     if (s.leftClosed > 0.7f && s.rightClosed > 0.7f) return;   // a blink
     float tx, ty;
     bool ok = Tangents(s.cx, s.cy, s.cz, &tx, &ty);
@@ -125,7 +133,14 @@ void Poll(LONGLONG now)
         else if (l) { tx = lx; ty = ly; ok = true; }
         else if (r) { tx = rx; ty = ry; ok = true; }
     }
-    if (!ok) return;
+    if (!ok) { g_streak=0; return; }
+    if (Seconds(g_sampleQpc,now) >= kStaleSec) g_streak=0;
+    if (g_streak<3) ++g_streak;
+    if (g_streak<3 && (!g_have || Seconds(g_sampleQpc,now) >= kStaleSec)) {
+        g_have=false;
+        g_sampleQpc=now;
+        return;
+    }
     g_x = tx;
     g_y = ty;
     g_have = true;
@@ -179,8 +194,7 @@ bool FinishCalibration(float *ox, float *oy)
     }
     *ox = mx;
     *oy = my;
-    snprintf(g_calMsg, sizeof(g_calMsg), "Calibrated: the tracker read %.1f\xC2\xB0 %s and %.1f\xC2\xB0 %s while you looked straight ahead.",
-             fabsf(atanf(mx)) * 57.2958f, mx >= 0 ? "right" : "left", fabsf(atanf(my)) * 57.2958f, my >= 0 ? "up" : "down");
+    snprintf(g_calMsg, sizeof(g_calMsg), "Calibration complete.");
     return true;
 }
 
@@ -218,6 +232,7 @@ void ToPicture(int side, float tx, float ty, float *u, float *v)
 
 void GazeTick()
 {
+    if (ManagedScene() && !g_cfg.enabled) return;
     const LONGLONG now = Now();
     bool finished = false;
     float ox = 0, oy = 0;
@@ -233,7 +248,7 @@ void GazeTick()
         finished = FinishCalibration(&ox, &oy);
         g_calState = finished ? kVuCalDone : kVuCalFailed;
         g_calDone = now;
-        LOGI("eyes: %s", g_calMsg);
+        LOGI("eyes: calibration %s", finished ? "succeeded" : "failed");
     }
     ReleaseSRWLockExclusive(&g_lock);
     if (finished) {
@@ -274,15 +289,39 @@ bool GazeStartCalibration(const char *by)
     return ok;
 }
 
+// The immediate-context work lock serializes placement. A single stereo array or two
+// complementary eye draws share one snapshot. Never wait for an unmatched draw.
+// Only the GPU content gate can establish whether a draw actually advances history.
+static struct {
+    unsigned id, mask;
+    LONG gen;
+    LONGLONG start;
+    bool live;
+    float tx, ty;
+} latch{};
+unsigned GazeBeginPair(unsigned eyes, LONGLONG now)
+{
+    if (!eyes || !latch.mask || (latch.mask & eyes) || latch.gen != g_cfgGen ||
+        now < latch.start || now-latch.start > g_qpf.QuadPart/50) {
+        ++latch.id;
+        latch.mask = 0;
+        latch.start = now;
+        latch.gen = g_cfgGen;
+        AcquireSRWLockShared(&g_lock);
+        latch.live = Live(Now());
+        latch.tx = g_x - g_cfg.gazeOffset[0];
+        latch.ty = g_y - g_cfg.gazeOffset[1];
+        ReleaseSRWLockShared(&g_lock);
+    }
+    latch.mask |= eyes;
+    return latch.id;
+}
+unsigned GazePairId() { return latch.id; }
+
 bool GazePoint(int side, float *u, float *v)
 {
-    const LONGLONG now = Now();
-    AcquireSRWLockShared(&g_lock);
-    const bool live = Live(now);
-    const float tx = g_x - g_cfg.gazeOffset[0], ty = g_y - g_cfg.gazeOffset[1];
-    ReleaseSRWLockShared(&g_lock);
-    if (live) ToPicture(side, tx, ty, u, v);
-    return live;
+    if (latch.live) ToPicture(side, latch.tx, latch.ty, u, v);
+    return latch.live;
 }
 
 void GazeTarget(int side, float *u, float *v) { ToPicture(side, 0.0f, 0.0f, u, v); }
@@ -310,11 +349,11 @@ void GazeFillStatus(VuGazeInfo &g)
     const LONGLONG now = Now();
     AcquireSRWLockShared(&g_lock);
     memset(&g, 0, sizeof(g));
+    g.ageMs = g_have ? (uint32_t)std::min(4294967294., Seconds(g_sampleQpc, now)*1000.) : UINT32_MAX;
     g.source = g_view ? 1 : 0;
     g.live = Live(now) ? 1 : 0;
     g.rate = g.live ? g_rate : 0.0f;
-    g.x = g_x;
-    g.y = g_y;
+    // Direction stays inside the compositor. The UI only needs validity, age and calibration.
     g.following = g.live && g_cfg.gazeFollow && g_cfg.mode != Mode::Bilinear && g_cfg.gazeArea < 0.995f;
     g.calState = g_calState;
     g.calProgress = g_calState == kVuCalRunning ? (float)std::min(1.0, Seconds(g_calStart, now) / kCalEnd) : 0.0f;

@@ -1,0 +1,4 @@
+PASS quick template, blank and duplicate checks, three paired runs and invalid-record tests
+PASS standard template, blank and duplicate checks, three paired runs and invalid-record tests
+PASS patch template, blank and duplicate checks, three paired runs and invalid-record tests
+PASS no SteamVR calls, all example measurements were temporary fixtures

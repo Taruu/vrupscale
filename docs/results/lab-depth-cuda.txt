@@ -1,0 +1,12 @@
+Adapter NVIDIA GeForce RTX 3080 vendor 0x10de device 0x2216, driver 32.0.16.2101
+CUDA driver API 13050, one matching D3D11 adapter
+PASS cuda input 1440, half 720, quarter 360, 3369600 cells, 2709504 analytic, 0 outside tolerance
+CUDA driver API 13050, one matching D3D11 adapter
+PASS cuda input 1527, half 764, quarter 382, 3794024 cells, 3075936 analytic, 0 outside tolerance
+CUDA driver API 13050, one matching D3D11 adapter
+PASS cuda input 1662, half 831, quarter 416, 4499456 cells, 3687936 analytic, 0 outside tolerance
+CUDA driver API 13050, one matching D3D11 adapter
+PASS cuda input 1807, half 904, quarter 452, 5311904 cells, 4396416 analytic, 0 outside tolerance
+CUDA driver API 13050, one matching D3D11 adapter
+PASS cuda input 2160, half 1080, quarter 540, 7581600 cells, 6390144 analytic, 0 outside tolerance
+PASS 65 cases covering both eyes, padded tiles, sign, range, uniqueness, borders and half-level refinement.

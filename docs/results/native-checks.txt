@@ -1,0 +1,10 @@
+PASS three tabs and safe initial choices
+PASS native controls captured
+PASS native diagnostic export
+PASS advanced patch controls
+PASS native controls captured
+PASS native controls captured
+PASS native controls captured
+PASS 16 MiB rotation on restart and five generations
+PASS bounded asynchronous queue, dropped-record count and recovery
+PASS paired measurements on a fictional controller snapshot

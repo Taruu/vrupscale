@@ -1,0 +1,5 @@
+PASS WARP trial parsing, presentation, stereo, scoring and fallback labels
+PASS interrupted suite resumed into a fresh directory, completed measurements unchanged
+PASS changed options and invalid checksums rejected
+PASS rejected duplicate, nonfinite, mislabeled, incomplete and inconsistent trials, missing motion, invalid stereo and incorrect bounds
+PASS non-NVIDIA WARP trials fall back explicitly for CUDA, TensorRT and both NVOFA sizes

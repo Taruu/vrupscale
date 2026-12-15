@@ -127,7 +127,7 @@ std::string Narrow(const wchar_t *w)
     return n > 0 ? std::string(buf) : std::string("?");
 }
 
-void LogDeviceInfo(ID3D11Device *dev)
+void LogDeviceInfo(ID3D11Device *dev, DevState *ds)
 {
     std::string name = "?";
     Ref<IDXGIDevice> dxgiDev;
@@ -135,7 +135,16 @@ void LogDeviceInfo(ID3D11Device *dev)
         Ref<IDXGIAdapter> ad;
         if (SUCCEEDED(dxgiDev->GetAdapter(ad.Put()))) {
             DXGI_ADAPTER_DESC d;
-            if (SUCCEEDED(ad->GetDesc(&d))) name = Narrow(d.Description);
+            if (SUCCEEDED(ad->GetDesc(&d))) {
+                name = Narrow(d.Description);
+                ds->vendor = d.VendorId;
+                ds->device = d.DeviceId;
+                snprintf(ds->adapter, sizeof(ds->adapter), "%s", name.c_str());
+                LARGE_INTEGER v{};
+                if (SUCCEEDED(ad->CheckInterfaceSupport(__uuidof(IDXGIDevice), &v)))
+                    snprintf(ds->driver, sizeof(ds->driver), "%u.%u.%u.%u", HIWORD(v.HighPart), LOWORD(v.HighPart),
+                             HIWORD(v.LowPart), LOWORD(v.LowPart));
+            }
         }
     }
     LOGI("device %p: adapter \"%s\", feature level 0x%x, creation flags 0x%x", (void *)dev, name.c_str(),
@@ -146,7 +155,7 @@ DevState *CreateDevState(ID3D11Device *dev)
 {
     DevState *ds = new DevState();
     ds->dev = Ref<ID3D11Device>(dev, true);
-    LogDeviceInfo(dev);
+    LogDeviceInfo(dev, ds);
 
     if (dev->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) {
         LOGE("device %p: feature level below 11_0, compute upscaling unavailable", (void *)dev);
@@ -736,6 +745,13 @@ const char *CheckRules(const D3D11_TEXTURE2D_DESC &td, const D3D11_SHADER_RESOUR
 
     double ow, oh;
     plan.scaleX = plan.scaleY = (double)std::max(1.0f, cfg.upscaleFactor);   // 1: same size (Native)
+    // A runtime may round each axis independently. Snap only near the verified target,
+    // leaving a larger backing texture (a sub-rectangle submission) proportional.
+    if (cfg.targetW && cfg.targetH && td.Width <= cfg.targetW && td.Height <= cfg.targetH &&
+        fabs(td.Width * plan.scaleX - cfg.targetW) <= 16 && fabs(td.Height * plan.scaleY - cfg.targetH) <= 16) {
+        plan.scaleX = double(cfg.targetW) / td.Width;
+        plan.scaleY = double(cfg.targetH) / td.Height;
+    }
     ow = (double)td.Width * plan.scaleX;
     oh = (double)td.Height * plan.scaleY;
     plan.outW = (UINT)std::min(16384.0, floor(ow + 0.5));
@@ -1001,6 +1017,7 @@ void PollQueries(DevState *ds, ID3D11DeviceContext *ctx, bool wait)
         bool okB = ctx->GetData(q.t1.Get(), &b, sizeof(b), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
         if (okA && okB && !dj.Disjoint && dj.Frequency && b >= a) {
             double ms = double(b - a) * 1000.0 / double(dj.Frequency);
+            NoteGpu((float)ms, q);
             ds->gpuMsSum += ms;
             ds->gpuMsMax = std::max(ds->gpuMsMax, ms);
             ds->gpuSamples++;
@@ -1033,6 +1050,7 @@ QuerySet *AcquireQuerySet(DevState *ds, ID3D11DeviceContext *ctx)
 struct TJob {
     StreamLink *link;
     ViewEntry *ve;
+    int side;
 };
 
 struct SJob {
@@ -1062,6 +1080,11 @@ void SpatialUpscale(ID3D11DeviceContext *ctx, DevState *ds, const SJob &job, LON
     // FSR 1 in the area only (as Temporal: centred, or around the gaze), a cheap upscale outside
     SpatialArea area;
     const bool fov = fsr && PlaceSpatialArea(ts, first, count, job.side, area);
+    if (!fsr && g_cfg.tint) {
+        const LinkGeo g = ContentGeo(ts);
+        area.content[0] = g.ox; area.content[1] = g.oy;
+        area.content[2] = g.ox + g.outW; area.content[3] = g.oy + g.outH;
+    }
     const bool rcas = fsr && sharp > 0.0f;
     // EASU (or bilinear) over the area when foveated, else the span: in 16x16 tiles, or with RCAS in the
     // same pass in 32x32 ones
@@ -1069,7 +1092,7 @@ void SpatialUpscale(ID3D11DeviceContext *ctx, DevState *ds, const SJob &job, LON
     const UINT ax = (ew + tile - 1) / tile, ay = (eh + tile - 1) / tile;
     // RCAS beyond the area too (the Sharpness area): OUTER sharpens its upscale there, and the area's
     // band blends into that
-    const bool sharpOut = rcas && fov && area.sharpBeyond;
+    const bool sharpOut = !g_cfg.patch && rcas && fov && area.sharpBeyond;
     uint32_t rcasCon[4];
     FsrRcasCon(rcasCon, 2.0f - 2.0f * sharp);
     // FXAA before the upscale: the passes read the source after FXAA; after it: they write into the
@@ -1081,7 +1104,7 @@ void SpatialUpscale(ID3D11DeviceContext *ctx, DevState *ds, const SJob &job, LON
     const UINT fgx = fx ? (fxW + 7) / 8 : 0, fgy = fx ? (fxH + 7) / 8 : 0;
     auto Common = [&](Params &q) {
         q.fov[0] = area.band;
-        q.fov[1] = fov ? FOV_ON | (g_cfg.bilinearEdges ? FOV_BILINEAR : 0u) | (sharpOut ? FOV_SHARP : 0u) : 0u;
+        q.fov[1] = fov ? FOV_ON | ((g_cfg.bilinearEdges || g_cfg.patch) ? FOV_BILINEAR : 0u) | (sharpOut ? FOV_SHARP : 0u) : 0u;
         q.fov[2] = w; q.fov[3] = h;
         memcpy(q.content, area.content, sizeof(q.content));
         memcpy(q.region, area.region, sizeof(q.region));
@@ -1140,6 +1163,11 @@ void SpatialUpscale(ID3D11DeviceContext *ctx, DevState *ds, const SJob &job, LON
     }
     BindCS(ctx, { srcIn, srcIn }, { outUAV });
     Run(0);
+    InterlockedIncrement(&g_stats.spatial);
+    if (count==2 && slices==2) {
+        NoteRegion(0,ew,eh,ew,eh);
+        NoteRegion(1,ew,eh,ew,eh);
+    } else NoteRegion(job.side, ew, eh, ew, eh);
 
     if (fov) {   // outside the area: this frame alone, Catmull-Rom (or bilinear), sharpened in the sharpening area
         Params o = {};
@@ -1150,7 +1178,8 @@ void SpatialUpscale(ID3D11DeviceContext *ctx, DevState *ds, const SJob &job, LON
         o.pad[0] = first;
         Common(o);
         if (WriteParams(ctx, ds, o)) {
-            SetCS(ctx, ds->cs[(sharpOut ? SH_FSR_OUTSH_X0 : SH_FSR_OUTER_X0) + x].Get());
+            if (g_cfg.patch) InterlockedIncrement(&g_stats.compositions);
+            SetCS(ctx, ds->cs[(g_cfg.patch ? SH_FSR_COMPOSE_X0 : sharpOut ? SH_FSR_OUTSH_X0 : SH_FSR_OUTER_X0) + x].Get());
             BindCS(ctx, { srcIn, srcIn }, { outUAV });
             Run(24);
         }
@@ -1158,6 +1187,8 @@ void SpatialUpscale(ID3D11DeviceContext *ctx, DevState *ds, const SJob &job, LON
     // FXAA after the upscale, over what the passes wrote (the proxy's encoding: raw, or float)
     if (fx == kFxaaAfter) Fxaa(ts->fxSRV.Get(), ts->proxyUAV.Get(), x == kFloat ? 2 : 0, span[0], span[1]);
 
+    if (Tracing()) TraceSpatial(ds,ctx,gateArgs,count==2 ? 2 : job.side,fov,g_cfg.patch,fx!=0,
+                               (size_t)ow*oh*slices*(x==kFloat ? 8u : 4u));
     if (ts->upscales == 0)
         LOGI("upscale: first spatial dispatch %ux%u slices %u..%u -> %ux%u (%s%s%s%s%s), writing %ux%u at %u,%u", w, h, first,
              first + count - 1, ow, oh, fsr ? "EASU" : "bilinear", rcas ? "+RCAS" : "", fov ? ", in the area only" : "",
@@ -1249,7 +1280,7 @@ private:
     CsCache outerCache_;
 };
 
-void RunJobs(CtxState *cs, SJob *spatial, int ns, TJob *tj, int nt, LONGLONG now)
+void RunJobs(CtxState *cs, SJob *spatial, int ns, TJob *tj, int nt, LONGLONG now, unsigned eyes)
 {
     DevState *ds = cs->ds;
     ID3D11DeviceContext *ctx = cs->ctx;
@@ -1262,11 +1293,17 @@ void RunJobs(CtxState *cs, SJob *spatial, int ns, TJob *tj, int nt, LONGLONG now
     QuerySet *qs = nullptr;
     if (cs->immediate) {
         InterlockedIncrement(&g_jobBatches);
-        if (g_cfg.gpuTiming && (passDue || ++ds->batchSeq % 7 == 0)) qs = AcquireQuerySet(ds, ctx);
+        if (ds->head != ds->tail) PollDispatches(ds,ctx);
+        if (g_cfg.gpuTiming && (Tracing() || passDue || ds->timedPair==GazePairId() || ++ds->batchSeq % 7 == 0))
+            qs = AcquireQuerySet(ds, ctx);
     }
     InterlockedIncrement(&g_iv.batches);
     if (qs) InterlockedIncrement(&g_iv.timed);
     if (qs) {
+        qs->gen = g_cfgGen;
+        qs->batchId = g_jobBatches;
+        qs->pair = ds->timedPair = GazePairId();
+        qs->eyes = eyes;
         ctx->Begin(qs->dj.Get());
         ctx->End(qs->t0.Get());
         ds->activeBatch = (int)(qs - ds->q);
@@ -1337,6 +1374,7 @@ void ApplyHotkey(int idx)
         const int p = VuScaleNext(nc.upscaleFactor);
         LOGI("hotkey: scaling %s (%.2fx, was %.2fx)", kVuScaleName[p], kVuScaleFactor[p], nc.upscaleFactor);
         nc.upscaleFactor = kVuScaleFactor[p];
+        nc.pixelPercent=0;
         break;
     }
     case 5:
@@ -1380,7 +1418,7 @@ void PollHotkeys()
 // otherwise (asked to, or another file) as it is.
 void ApplyFileConfig(Config &nc, bool found, bool merge, const std::wstring &path)
 {
-    LOGI("config: settings file %ls%s", path.c_str(), found ? "" : " (missing: defaults)");
+    LOGI("config: settings %s", found ? "reloaded" : "missing, using defaults");
     const Config fromFile = nc;
     if (merge && found) {
         Config cur;
@@ -1437,6 +1475,7 @@ void ApplyPendingFile()
 
 void ConfigTick()   // caller holds g_workLock
 {
+    if (ManagedScene()) return;
     if (InterlockedExchange(&g_reloadRequested, 0)) ReloadConfig();
     ApplyPendingFile();
 }
@@ -1539,7 +1578,7 @@ void RenderTick(ID3D11DeviceContext *ctx)
     g_lastFullTick = t.QuadPart;
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    if (g_cfg.hotkeys && now.QuadPart - g_lastHotkey > f / 20) {
+    if (g_cfg.hotkeys && (!ManagedScene() || g_cfg.scenePid) && now.QuadPart - g_lastHotkey > f / 20) {
         g_lastHotkey = now.QuadPart;
         PollHotkeys();
     }
@@ -1601,7 +1640,11 @@ void ApplyConfig(const Config &nc, const char *source)
     ReleaseSRWLockShared(&g_cfgLock);
     // Anything that changes which textures are upscaled, or to what size, re-plans them (new
     // proxies and histories). Everything else applies to the next frame as it is.
-    const bool replan = old.upscaleFactor != nc.upscaleFactor ||
+    const bool switchScene = nc.scenePid != old.scenePid || nc.sceneTag != old.sceneTag;
+    const bool replan = switchScene || nc.targetW != old.targetW || nc.targetH != old.targetH ||
+                        old.debugView != nc.debugView || old.patch != nc.patch || old.processingArea != nc.processingArea ||
+                        old.gazeFollow != nc.gazeFollow || old.mode != nc.mode ||
+                        old.upscaleFactor != nc.upscaleFactor ||
                         old.minWidth != nc.minWidth || old.minHeight != nc.minHeight || old.minAspect != nc.minAspect ||
                         old.maxAspect != nc.maxAspect || !SameSizes(old.onlySizes, nc.onlySizes) ||
                         !SameSizes(old.excludeSizes, nc.excludeSizes) || old.requireShared != nc.requireShared ||
@@ -1621,19 +1664,18 @@ void ApplyConfig(const Config &nc, const char *source)
     InterlockedIncrement(&g_outGen);   // repaint every proxy once with the new settings
     ReleaseSRWLockExclusive(&g_cfgLock);
     ControlNoteState(nc);   // (so that the app saving this state later is recognised: ReloadConfig)
-    if (nc.enabled && !old.enabled) TemporalResetAll("re-enabled");
-    else if (nc.mode == Mode::Temporal && old.mode != Mode::Temporal) TemporalResetAll("mode switch");
+    if (switchScene) ResetScene();
+    if (replan || nc.enabled != old.enabled) TemporalResetAll(switchScene ? "scene switch" : "mode or size change");
     char excl[160] = "";
     size_t len = 0;
     for (auto &e : nc.excludeSizes)
         if (len < sizeof(excl) - 16) len += snprintf(excl + len, sizeof(excl) - len, " %dx%d", e.w, e.h);
     LOGI("settings from %s: %s, mode=%s, factor=%.2f, sharpness=%.2f in %.2f (following the gaze %.2f), tint=%d, area=%.2f "
-         "(following the gaze %.2f), history=%.2f, moving=%.2f, tolerance=%.2f, %s history, %s edges, gaze %s%s (offset %.3f, "
-         "%.3f), excluded:%s%s",
+         "(following the gaze %.2f), history=%.2f, moving=%.2f, tolerance=%.2f, %s history, %s edges, gaze %s%s, excluded:%s%s",
          source, nc.enabled ? "on" : "OFF", ModeName(nc.mode), nc.upscaleFactor, nc.sharpness, std::max(nc.sharpArea, nc.temporalArea),
          std::max(nc.gazeSharpArea, nc.gazeArea), nc.tint, nc.temporalArea, nc.gazeArea, nc.maxWeight, nc.localTrust, nc.residualTol, nc.sharpHistory ? "sharp" : "fast",
          nc.bilinearEdges ? "bilinear" : "Catmull-Rom", nc.gazeFollow ? "followed" : "not followed",
-         nc.gazeShow ? ", ring shown" : "", nc.gazeOffset[0], nc.gazeOffset[1], len ? excl : " none",
+         nc.gazeShow ? ", ring shown" : "", len ? excl : " none",
          replan ? " (re-planning textures)" : "");
 }
 
@@ -1672,6 +1714,7 @@ void ControlTickFromWorker()
 
 void ConfigWatchTick()
 {
+    if (ManagedScene()) return;
     bool switched = false;
     if (!ConfigFileChanged(&switched)) return;
     PendingFile *p = new PendingFile();
@@ -1744,7 +1787,7 @@ namespace {
 // link has to happen here, at the draw: it looks at the render target and viewport.
 int CollectJobs(CtxState *cs, ID3D11DeviceContext *ctx, LONGLONG now, QJob *out, int max)
 {
-    const bool temporal = g_cfg.mode == Mode::Temporal;
+    const bool temporal = IsTemporal(g_cfg.mode);
     const OutSig sig = CaptureOutSig(ctx);   // which eye (viewport) this draw renders
     const int side = (sig.valid && sig.rtW > 0 && sig.vw > 0 && (UINT)sig.vw < sig.rtW)
                          ? ((sig.vx + sig.vw / 2) < (int)sig.rtW / 2 ? 0 : 1) : -1;
@@ -1765,7 +1808,12 @@ int CollectJobs(CtxState *cs, ID3D11DeviceContext *ctx, LONGLONG now, QJob *out,
         const int pool = NotePool(sig, ts, link, now);
         {
             const LinkGeo cg = ContentGeo(ts);
-            ControlNoteTextureUse(ve->ctlToken, PoolEyeTexture(pool, ts, now), cg.full ? 0u : cg.cw, cg.full ? 0u : cg.ch,
+            const bool knownEye = PoolEyeTexture(pool, ts, now);
+            if ((knownEye || ts->src.ArraySize == 2) && side >= 0) {
+                NoteDevice(cs->ds);
+                NoteEye(side, cg.cw, cg.ch, cg.outW, cg.outH);
+            }
+            ControlNoteTextureUse(ve->ctlToken, knownEye, cg.full ? 0u : cg.cw, cg.full ? 0u : cg.ch,
                                   cg.full ? 0u : cg.outW, cg.full ? 0u : cg.outH);
         }
         bool dup = false;
@@ -1781,7 +1829,7 @@ int CollectJobs(CtxState *cs, ID3D11DeviceContext *ctx, LONGLONG now, QJob *out,
 void SelectAndRun(CtxState *cs, ID3D11DeviceContext *ctx, const QJob *cand, int nc, LONGLONG now)
 {
     const LONGLONG window = (LONGLONG)(g_cfg.dedupeMs * (double)g_qpf.QuadPart / 1000.0);
-    const bool temporal = g_cfg.mode == Mode::Temporal;
+    const bool temporal = IsTemporal(g_cfg.mode);
     SJob spatial[16];
     TJob tj[16];
     int ns = 0, nt = 0;
@@ -1800,7 +1848,7 @@ void SelectAndRun(CtxState *cs, ID3D11DeviceContext *ctx, const QJob *cand, int 
                     bool dup = false;
                     for (int k = 0; k < nt; ++k)
                         if (tj[k].link == link) dup = true;
-                    if (!dup && StreamWantsRun(link, ts, now, window)) tj[nt++] = { link, ve };
+                    if (!dup && StreamWantsRun(link, ts, now, window)) tj[nt++] = { link, ve, cand[i].side };
                     continue;
                 }
                 // this eye's textures are not all on one history: all of them spatial for now, so
@@ -1819,7 +1867,35 @@ void SelectAndRun(CtxState *cs, ID3D11DeviceContext *ctx, const QJob *cand, int 
         spatial[ns++] = job;
     }
     (void)ctx;
-    if (ns + nt > 0) RunJobs(cs, spatial, ns, tj, nt, now);
+    if (ns + nt > 0) {
+        NoteDevice(cs->ds);
+        unsigned eyes = 0;
+        // Count actual jobs. A spatial array update often writes both slices on
+        // the first viewport draw. The other draw is then deduplicated.
+        auto cover=[&](ViewEntry *v,UINT first,UINT count,int side) {
+            const bool stereo=v->tex->src.ArraySize==2;
+            if (stereo && count==2) eyes|=3u;
+            else if (side==0 || side==1) eyes|=1u<<side;
+            else if (stereo && first<2) eyes|=1u<<first;
+        };
+        for (int i=0;i<ns;++i) {
+            auto &j=spatial[i];
+            cover(j.ve,j.first,j.count,j.side);
+        }
+        for (int i=0;i<nt;++i) {
+            auto &j=tj[i];
+            cover(j.ve,j.link->first,j.link->count,j.side);
+        }
+        GazeBeginPair(eyes, now);
+        RunJobs(cs, spatial, ns, tj, nt, now, eyes);
+    } else if (nc) InterlockedIncrement(&g_stats.repeats);
+    if (Tracing()) for (int i = 0; i < nc; ++i) {
+        const auto &j = cand[i];
+        const auto &d = j.ve->tex->src;
+        LogMetric(true, R"({"type":"draw","tick":%lu,"pair":%u,"batch":%ld,"eye":%d,"w":%u,"h":%u,"format":%u,"slice":%u,"count":%u,"spatialJobs":%d,"temporalJobs":%d,"deduped":%d,"resets":%ld})",
+                  GetTickCount(), GazePairId(), g_jobBatches, j.side, d.Width, d.Height, (unsigned)d.Format, j.first, j.count, ns, nt,
+                  ns+nt == 0, g_stats.resets);
+    }
 }
 
 // Work recorded into a command list, attached to it as private data.

@@ -1,0 +1,93 @@
+# Hardware debugging checklist
+
+**Live validation is pending.** Local D3D11 tests use synthetic eye textures. They cannot establish that a given game, headset or encoder uses the expected compositor surfaces. Keep the standard package in preview until the relevant route passes.
+
+## Compatibility matrix
+
+| Adapter and route | Standard | Experimental | Outstanding check |
+|---|---|---|---|
+| GeForce RTX 3080, driver 621.01, synthetic D3D11 | See [software results](BENCHMARKS.md) | [Lab results](EXPERIMENTS.md) | Live SteamVR composition and encoding |
+| PICO 4, PICO Connect, SteamVR | Untested | Lab only | Verify both eyes on this model |
+| PICO 4 Pro, PICO Connect 10.6.6 | Failed sustained Tint check in VRChat | Untested | Verify the headset image with VR View closed |
+| PICO 4 Pro, Steam Link | Native grid stayed visible with VR View closed | Untested | Verify left and right eye tracking before automatic scaling |
+| PICO 4, Steam Link | Untested | Lab only | Verify both eyes and compression |
+| Quest 2, Steam Link | Untested | Lab only | Verify both eyes and compression |
+| Virtual Desktop, SteamVR mode | Untested | Lab only | Check that the selected route passes through SteamVR |
+| Beyond 2e, PC tracking client | Synthetic provider only | Lab only | Calibration, blinks, gaze latency, reconnects |
+| Radeon, D3D11 | Untested | Untested | Portable paths, requested DLSS fallback and zero NVIDIA library loads |
+
+| Scene | Status | Test emphasis |
+|---|---|---|
+| VRChat | PICO 4 Pro route check started | UI, avatars, hair, mirrors, moving hands, world changes |
+| Beat Saber | Untested | Reversals, fine edges, fast controller motion |
+| A title with dynamic resolution | Untested | Size drift, automatic rollback, manual mode |
+| SteamVR dashboard or overlay | Stub tested | Real exclusion and safe return to the game |
+
+## PICO 4 Pro headset check
+
+On 15 December 2026, VRUpscale Next 0.7.1 ran VRChat at Native 1.00× with FSR 1 and Tint on an RTX 3080 under SteamVR 2.19.7 at 90 Hz.
+
+**PICO Connect 10.6.6.** The yellow frame and cyan grid stayed visible in the PC's SteamVR VR View. The tester saw the grid in the headset for about one second. During the mirror close and reopen test, the proxy went from 360 substitutions per second to zero for two full one-second samples, then back to 360. Tint stayed enabled. The PICO driver reported 89.73 FPS throughout both zero-substitution samples. Substitutions count draw calls, not headset frames.
+
+The likely explanation is that PICO's direct-mode driver continued presenting game frames over a path that skipped the draws VRUpscale modified for the mirror. The cause of the brief appearance is unknown. SteamVR also created a 3312×3312 system layer that VRUpscale sometimes counted as both eyes alongside 2564×2564 game textures. The eye count alone cannot verify headset delivery.
+
+**Steam Link comparison.** SteamVR loaded the vrlink driver and VRUpscale selected the VRChat profile at Native with Tint enabled. SteamVR also reported direct mode on this connection. The tester saw the same grid in the headset as in the desktop mirror and reported that it stayed visible for more than 10 seconds after closing VR View. This passes the Native visibility check for this session. The direct mode label alone cannot predict whether the grid reaches the headset.
+
+**Stereo measurement remains open.** From 22:30:30 through 22:31:24 Moscow time, all 55 one-second spatial records showed 2880×2880 processing. The controller reported one active texture pool and zero paired GPU samples. Its two eye readouts still showed 1344×1344 after draws at that size stopped. A single pool does not establish that only one eye received an image. Verify fresh, correctly assigned eye measurements before automatic scaling. Tint was switched off at 22:31:25 with Native FSR 1 still active.
+
+**Follow-up trace.** Two automatic measurement attempts reported `missing_pair`. A five-second Native FSR 1 trace starting at 22:34:07 with Tint back on captured 1,640 single-slice draws at 2880×2880. Every draw had `eye=-1` (unknown side). The trace recorded 820 spatial jobs and no paired GPU samples. The viewport test in `CollectJobs` did not distinguish left from right. Keep the resolution at Native until stereo assignment is verified.
+
+## Before installing
+
+1. Preserve the package and `Restore.cmd` in a known writable folder. With SteamVR and the controller closed, run `Preflight.cmd`. Resolve any flagged items before installing. The check reads local file metadata and process state. A pass cannot establish write access or headset compatibility. Run both packaged self-tests. Record the version, adapter and driver.
+2. Record the headset, route, refresh, codec, bitrate, headset target size, original resolution mode and scale, per-game multiplier, game AA and quality settings. Leave the game settings unchanged between matched trials.
+3. Close SteamVR. Do not replace a proxy owned by another tool. Use **Profiles → Install / update** only for the chosen SteamVR installation. Have the [recovery instructions](RECOVERY.md) accessible outside VR.
+4. Use Fixed center on PICO 4 and Quest 2 unless an external provider has been independently verified. Start seated and stop if the two eyes diverge, the image freezes or motion becomes uncomfortable.
+
+## Prove the route before tuning
+
+- Check passthrough before enabling the scene. The controller must report its correct app key. Start with Native and FSR 1. Briefly enable Tint (yellow frame with a cyan 3x3 grid) and verify *both eyes inside the headset*. Check the dashboard and an overlay. A change only in the desktop mirror is insufficient.
+- Open the dashboard and switch to another scene. Confirm immediate passthrough and original global resolution. Close the dashboard, reconnect, then disable and exit. Check original Auto/Custom mode, original scale and unchanged multiplier after each transition.
+- Try 1.30× and 1.50×. Confirm each measured input and output dimension, the original target and the pixel percentage. If either eye is missing, sizes drift, or the game ignores the request, verify rollback and use manual resolution. Avoid a second automatic scale reduction.
+- Check normal controller exit, interrupted controller recovery, SteamVR restart and removal. Save a local report from **Diagnostics**. Keep the untouched baseline available.
+
+## First-session troubleshooting
+
+| What you see | Next check |
+|---|---|
+| Waiting for the compositor | In Profiles, verify the SteamVR folder and installed version. If the runtime was already open, close it before checking the installation again. |
+| Dashboard, overlay or unidentified game | Close the dashboard and focus the running scene. Wait for its application key. Leave a rejected scene disabled. |
+| Tint missing from either eye at Native | Turn Tint off and disable the profile. Record the route and export Diagnostics. Check whether the runtime is using the SteamVR compositor before changing any render scale. |
+| Could not identify both eyes | The controller allows about seven seconds to observe the original pair. It leaves resolution unchanged if either eye is missing. Capture a trace in Native and check the measured eye sizes. |
+| Unverified input or asymmetric eyes | The controller allows about six seconds after the reduction request to confirm both eyes. Save a report while paused, verify restoration and check for dynamic resolution. Switch to manual mode only after confirming the original settings. |
+| External edit or recovery pending | Stop automatic testing. Preserve the current values and follow [recovery](RECOVERY.md). |
+
+## Review a local export
+
+Use **Diagnostics → Trace 60 seconds** for a short run. Stop the trace, wait a moment for pending GPU records, then use **Export ZIP**. An export from the GUI includes the current controller snapshot. Keep separate notes about the headset and scene. A paused controller records the reason and the last observed eye sizes when available. The ZIP intentionally omits the game key, paths and images.
+
+For an offline check, the source distribution includes a Python 3 reader. It reads the ZIP directly and produces a text summary. It never writes to the runtime or contacts a service.
+
+```powershell
+python tools/review_report.py docs/results/example-report.zip --require-stereo --require-trace
+```
+
+Use the report from the actual session in place of the example. For a profile with automatic reduction add `--require-reduction`. This requires a verified controller snapshot, original dimensions and matching input and output in both eyes. For a patch run add `--require-patch` to check for a bounded patch and measured local work with a larger composition. Export while the profile is active. The example uses a synthetic Hybrid patch at 1.30×. An additional `example-rollback.zip` in the source package shows an ignored request and is expected to flag a problem. Exit code 0 means the supplied fields passed the selected consistency checks. Code 1 flags an inconsistency or missing requested evidence. Code 2 means the file could not be read as a supported report. A current status snapshot can describe a different mode from the retained trace. Treat the results as diagnostic clues. Verify the physical picture and actual timing separately.
+
+## Capture matched trials
+
+Warm up first. For each configuration, record three 60-second trials of the same view sequence at fixed refresh, codec, bitrate and output size. Interleave the order to detect clock drift. Repeat source AA off and on only where the game exposes a switch. Use the same camera track and subject speed.
+
+1. Compare native, reduced passthrough, Bilinear, FSR 1, Temporal and Hybrid. Record original and measured eye sizes. Compare upstream only in a separate clean session with its own installer.
+2. Compare full, fixed and tracked areas at identical input resolution. Test 50% and 70% pixels independently of patch size. Use 40% visible and 40%, 50%, 60% processing. Measure the compatibility composition cost.
+3. Check text, thin rails, diagonal cables, hair, translucent effects, mirrors, hands and a constant-depth moving object. Watch both eyes after sudden reversals, camera pans, gaze jumps, edge clamping, blinks longer than half a second and reconnects. Reject stale imagery, seams, doubled highlights or inconsistent depth.
+4. Use a short frame trace for dispatch and history validation. Use a GPU capture for shader dispatch extents, resource transitions, copy/compose cost and memory. Run normal timing trials with trace off. Never include captured eye images in the diagnostic ZIP.
+5. Collect game CPU/GPU, submission and synchronization, preprocessing, upscaling for both eyes, total frame time, P95/P99, actual game FPS, reprojection and missed deadlines from the appropriate game/runtime tools. Leave unavailable fields as N/A. At 90 Hz the interval is 11.11 ms and at 72 Hz it is 13.89 ms. Only an external camera test can establish controller-to-display response here.
+
+Use a separate row for each repetition and configuration.
+
+```text
+date,build,gpu,driver,headset,route,refresh_hz,codec,bitrate,game,scene,source_aa,mode,region,visible_pct,work_pct,original_l,original_r,input_l,input_r,output_l,output_r,rep,game_cpu_ms,game_gpu_ms,copy_ms,sync_ms,preprocess_ms,upscale_both_ms,compose_ms,total_median_ms,total_p95_ms,total_p99_ms,fps,reprojected,missed,stereo_ok,detail_ok,trails_ok,restore_ok,notes
+```
+
+Promote a preset only after matched trials show the intended quality improvement without a stereo regression or an increase in missed deadlines. A regional vendor mode also needs lower whole-frame P95 and acceptable shifted history. Image-only SDK experiments have no live integration in this package.

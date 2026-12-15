@@ -16,9 +16,9 @@ namespace app {
 // ---- paths ------------------------------------------------------------------------------------
 
 std::wstring ExeDir();
-std::wstring DataDir();             // %LOCALAPPDATA%\vrupscale (created)
-std::wstring DefaultSettingsPath(); // DataDir()\vrupscale.ini
-std::wstring DefaultLogPath();      // DataDir()\vrupscale.log
+std::wstring DataDir(bool ensure=true); // %LOCALAPPDATA%\VRUpscaleNext
+std::wstring DefaultSettingsPath(bool ensure=true); // DataDir()\vrupscale.ini
+std::wstring DefaultLogPath();      // DataDir()\compositor.log
 std::wstring PayloadPath();         // the dxgi.dll this app installs
 
 extern std::wstring g_settingsPath; // overridable (--settings)
@@ -33,7 +33,7 @@ bool LoadSettings(const std::wstring &path, VuSettings &s, bool *adjusted = null
 bool SaveSettings(const std::wstring &path, const VuSettings &s);
 bool SameSettings(const VuSettings &a, const VuSettings &b);  // fields the app manages
 const wchar_t *ModeLabel(int mode);
-bool SetSettingByName(VuSettings &s, const std::wstring &key, const std::wstring &value);   // --set
+bool SetSettingByName(VuSettings &s, const std::wstring &key, const std::wstring &value);   // --set, call VuValidate after the last assignment
 
 std::wstring ReadAppString(const wchar_t *key);               // [app] section of the settings file
 void WriteAppString(const wchar_t *key, const std::wstring &v);
@@ -42,6 +42,7 @@ void WriteAppString(const wchar_t *key, const std::wstring &v);
 
 std::wstring FindSteamVR();          // root folder, or empty
 bool IsSteamVRRoot(const std::wstring &root);
+bool IsX64Image(const std::wstring &path,bool dll);
 bool IsSteamVRRunning();
 struct DllInfo {
     bool present = false;
@@ -50,14 +51,10 @@ struct DllInfo {
 };
 DllInfo GetDllInfo(const std::wstring &path);
 std::wstring InstalledDllPath(const std::wstring &root);   // root\bin\win64\dxgi.dll
-std::wstring LegacyIniPath(const std::wstring &root);      // root\bin\win64\vrupscale.ini
 
 enum class InstallResult { Ok, SteamVRRunning, NoPayload, ForeignDll, AccessDenied, Failed };
-// force: back up and replace a dxgi.dll from another tool.
-InstallResult Install(const std::wstring &root, bool force, std::wstring &message);
+InstallResult Install(const std::wstring &root, std::wstring &message);
 InstallResult Uninstall(const std::wstring &root, std::wstring &message);
-// Copies an old settings file from the SteamVR folder to the app's location if that has none.
-bool MigrateLegacySettings(const std::wstring &root);
 
 // ---- live channel to the DLL ------------------------------------------------------------------
 
@@ -70,7 +67,8 @@ public:
     bool LayoutMismatch() const { return mismatch_; }
     bool ReadStatus(VuStatus &st) const;
     int32_t SendSettings(const VuSettings &s);   // returns the sequence the DLL will echo
-    void SendCommand(uint32_t cmd);
+    void Pulse();
+    void SendCommand(uint32_t cmd, uint32_t seconds = 60);
 private:
     HANDLE map_ = nullptr;
     VuShared *sh_ = nullptr;

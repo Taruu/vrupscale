@@ -2,6 +2,7 @@
 #pragma once
 
 #include "common.h"
+#include "temporal_params.h"
 #include "permutations.h"
 
 #include <initializer_list>
@@ -194,6 +195,7 @@ protected:
 // GPU time of one batch of upscale work (the app's GPU figure): a disjoint query and two
 // timestamps. The temporal runs in the batch take their per-pass timestamps inside it.
 struct QuerySet {
+    uint32_t gen = 0, batchId = 0, pair = 0, eyes = 0;
     Ref<ID3D11Query> dj, t0, t1;
     bool busy = false;
     uint32_t serial = 0;      // bumped for every batch it times (PassQueries refer to it)
@@ -204,6 +206,8 @@ struct QuerySet {
 // already processed (the compositor draws each texture of the app's swapchain every frame).
 constexpr int kTPasses = 9;
 struct PassQueries {
+    uint32_t pair = 0, batchId = 0;
+    int eye = -1;
     Ref<ID3D11Query> t[kTPasses + 1];
     Ref<ID3D11Buffer> ctrl;   // staging
     bool busy = false;
@@ -213,7 +217,18 @@ struct PassQueries {
     UINT64 freq = 0;          // its timestamp frequency, 0 if the clock was disjoint
 };
 
+// Trace samples contain only group counts and two decision bits, never texture contents.
+struct DispatchSample {
+    Ref<ID3D11Buffer> staging;
+    unsigned pair=0, batch=0, stream=0, shape=0, tick=0;
+    int eye=-1;
+    unsigned long long bytes=0;
+};
 struct DevState {
+    DispatchSample dispatch[16];
+    uint32_t head=0, tail=0, traceLost=0, timedPair=0;
+    UINT vendor = 0, device = 0;
+    char adapter[128]{}, driver[48]{};
     Ref<ID3D11Device> dev;
     Ref<ID3D11ComputeShader> cs[SH_COUNT];
     Ref<ID3D11Buffer> cb;          // spatial-path parameters
@@ -283,31 +298,6 @@ private:
 
 // ---- temporal.cpp ---------------------------------------------------------------------------
 
-struct TParams {   // cbuffer TParams in temporal.hlsl
-    uint32_t size01[4];
-    uint32_t size23[4];
-    uint32_t size4out[4];
-    float scaleInfo[4];
-    uint32_t rcasCon[4];
-    float tune0[4];
-    float tune1[4];
-    uint32_t misc[4];
-    float debugFlow[4];
-    float tune2[4];
-    uint32_t region[4];      // output region with history: x0, y0, w, h
-    uint32_t lkCells[4];     // L3 cells: first x, y, count x, y (strided)
-    uint32_t refCells[4];    // L2 cells: first x, y, count x, y
-    uint32_t searchBox[4];   // L4 pixels: x0, y0, w, h
-    uint32_t strides[4];     // LK cell step, global-fit step (in LK cells), 0, 0
-    uint32_t srcRect[4];     // content origin in the source x, y | source texture w, h
-    uint32_t dstRect[4];     // content origin in the proxy x, y | proxy w, h
-    uint32_t marks[4];       // gaze ring x, y | calibration cross x, y (content output px; ~0u = none)
-    float tune3[4];          // localCheck (bits), localAgree (input px), localAperture, 0
-    uint32_t work[4];        // L4 pixels the pyramid is built over (x0, y0, x1, y1): the region and a margin
-    uint32_t sharp[4];       // the sharpening area: w, h (centred on the region, at least its size), 0, 0
-};
-static_assert(sizeof(TParams) == 336, "cbuffer layout must match temporal.hlsl");
-
 class ContentProbe;
 // One temporal run: its parameters and what it binds, worked out on the CPU (PrepareStream), then
 // issued call by call or by replaying the view's recorded command list (RunStream).
@@ -352,6 +342,7 @@ bool StreamListReady(DevState *ds, StreamRun &r);
 void RunStream(ID3D11DeviceContext *ctx, DevState *ds, StreamRun &r, bool replay, LONGLONG now);
 void ReleaseStreamRef(Stream *s);
 void TemporalSweep();
+void ResetScene();
 void TemporalResetAll(const char *why);
 // Per-pass GPU times of the temporal runs (always collected when gpuTiming is on): names of the
 // timed pass groups, and collection of finished query sets into ds->passMs once their batch's
@@ -427,6 +418,9 @@ void ApplyConfig(const Config &nc, const char *source);
 
 // Eye tracking (gaze.cpp). side: 0 left eye, 1 right, -1 not known. Points are in the eye's
 // picture, 0..1 from the top left.
+extern bool g_testGaze;
+unsigned GazeBeginPair(unsigned eyes, LONGLONG now);
+unsigned GazePairId();
 void GazeTick();                                     // render thread: new samples, calibration
 bool GazeStartCalibration(const char *by);           // false (and a message in the status) if it can't run
 bool GazePoint(int side, float *u, float *v);        // calibrated gaze; false = no live tracking
@@ -440,7 +434,16 @@ extern volatile LONG g_jobBatches;   // batches of upscale work issued on an imm
 void ControlTickFromWorker();        // the app channel when the render thread is not ticking
 
 // ---- control.cpp (channel to the vrupscale app) -------------------------------------------
-void ControlInit(bool realCompositor);
+void ControlInit(bool realCompositor, bool managed);
+bool ManagedScene();
+bool Tracing();
+void NoteDevice(DevState *);
+void NoteGpu(float ms, const QuerySet &query);
+void PollDispatches(DevState *ds, ID3D11DeviceContext *ctx);
+void TraceSpatial(DevState *ds, ID3D11DeviceContext *ctx, ID3D11Buffer *args,
+                  int eye, bool fov, bool patch, bool fx, size_t bytes);
+void NoteEye(int side, UINT w, UINT h, UINT ow, UINT oh);
+void NoteRegion(int side, UINT w, UINT h, UINT pw, UINT ph);
 void ControlTick();                  // caller holds g_workLock
 void ControlNoteCommandLists();
 int ControlCommandLists();
