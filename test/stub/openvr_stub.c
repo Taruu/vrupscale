@@ -97,6 +97,7 @@ static void __stdcall SetBool(const char *sec, const char *key, bool v, int *err
 static bool __stdcall GetBool(const char *sec, const char *key, int *err)
 {
     GlobInit(); ReadDisk();
+    if (!strcmp(key,"showMirrorView")) { *err=0; return Env("STUB_MIRROR",0)!=0; }
     Log("GetBool %s %s -> %d", sec, key, g_manual);
     if (err) *err = 0;
     return g_manual != 0;
@@ -264,6 +265,11 @@ static bool __stdcall GetAutoLaunch(const char *key)
 static void *g_apps[40] = { (void *)AddManifest, (void *)RemoveManifest, (void *)IsInstalled };
 
 static void __stdcall Target(uint32_t *w,uint32_t *h) { *w=1200; *h=1300; }
+static uint32_t __stdcall Driver(uint32_t dev,int prop,char *buf,uint32_t n,int *err) {
+    DWORD len=GetEnvironmentVariableA("STUB_DRIVER",buf,n);
+    *err=(!len || len>=n) ? 1 : 0;
+    return len+1;
+}
 static float __stdcall Hz(uint32_t dev,int prop,int *err) { *err=0; return 90; }
 static const char *__stdcall Version(void) { return "2.15.0-test"; }
 static uint32_t __stdcall ScenePid(void) { return Env("STUB_PID",42); }
@@ -286,6 +292,7 @@ __declspec(dllexport) uint32_t VR_InitInternal2(int *err, int type, const char *
 {
     g_system[0]=(void*)Target;
     g_system[23]=(void*)Hz;
+    g_system[28]=(void*)Driver;
     g_system[49]=(void*)Version;
     g_apps[5]=(void*)Key;
     g_apps[12]=(void*)AppPid;

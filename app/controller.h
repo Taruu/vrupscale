@@ -8,15 +8,18 @@ enum class SceneState {
     Unidentified, PropertyError, Excluded, OwnerChanged, Eligible
 };
 const char *SceneDescription(SceneState state);
+enum class StreamRoute { Unknown, Pico, SteamLink };
 struct Scene {
     SceneState state=SceneState::Offline;
     std::string key, runtime;
     uint32_t pid=0, w=0, h=0;
+    StreamRoute route=StreamRoute::Unknown;
+    int appPercent=0, mirror=-1;
     float hz=0, projection[8]{};
 };
 enum class PauseCause {
     None, Stale, ExternalEdit, InvalidTarget, Disconnected, MissingPair,
-    MismatchedEyes, OwnerChanged, ApplyFailed, SettingsChanged, Unverified, Recovery
+    MismatchedEyes, Mirror, OwnerChanged, ApplyFailed, SettingsChanged, Unverified, Recovery
 };
 const char *PauseCode(PauseCause cause);
 struct Snapshot {

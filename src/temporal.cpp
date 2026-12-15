@@ -424,7 +424,7 @@ Stream *CreateStream(DevState *ds, const TexState *ts, UINT count, const OutSig 
         snprintf(part, sizeof(part), " (the part at %u,%u of a %ux%u texture)", geo.sx, geo.sy, ts->src.Width, ts->src.Height);
     LOGI("temporal: stream #%d created for %ux%u%s x%u (%s) -> %ux%u, %s, %.0f MB, output rt %ux%u vp (%d,%d %dx%d)%s", s->id,
          s->w, s->h, part, count, XformName(s->xform), s->outW, s->outH, fov, s->bytes / (1024.0 * 1024.0), sig.rtW, sig.rtH,
-         sig.vx, sig.vy, sig.vw, sig.vh, sig.valid ? "" : " (no render target)");
+         sig.vp.x, sig.vp.y, sig.vp.w, sig.vp.h, sig.valid ? "" : " (no render target)");
     return s;
 }
 
@@ -452,22 +452,58 @@ OutSig CaptureOutSig(ID3D11DeviceContext *ctx)
             SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void **)t.Put()))) {
             D3D11_TEXTURE2D_DESC d;
             t->GetDesc(&d);
-            sig.rtW = d.Width;
-            sig.rtH = d.Height;
-            sig.rtFmt = d.Format;
+            D3D11_RENDER_TARGET_VIEW_DESC v{};
+            rtv->GetDesc(&v);
+            UINT mip = 0;
+            if (v.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D) mip = v.Texture2D.MipSlice;
+            if (v.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY) {
+                mip = v.Texture2DArray.MipSlice;
+                sig.slice = v.Texture2DArray.FirstArraySlice;
+                sig.count = v.Texture2DArray.ArraySize;
+            } else if (v.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY) {
+                sig.slice = v.Texture2DMSArray.FirstArraySlice;
+                sig.count = v.Texture2DMSArray.ArraySize;
+            }
+            if (Tracing()) {
+                // Approximate aliases for a short trace. Addresses can be reused. Neither
+                // the key nor a resource reference leaves this function or goes to disk.
+                static const void *keys[64]{};
+                static unsigned ids[64]{}, n=0;
+                for (unsigned i=0;i<64;++i) if (keys[i]==t.Get()) { sig.targetId=ids[i]; break; }
+                if (!sig.targetId) {
+                    const unsigned i=n%64;
+                    keys[i]=t.Get();
+                    sig.targetId=ids[i]=++n;
+                }
+            }
+            sig.layers = d.ArraySize;
+            sig.rtW = std::max(1u, d.Width >> mip);
+            sig.rtH = std::max(1u, d.Height >> mip);
+            sig.rtFmt = v.Format;
         }
         rtv->Release();
     }
-    UINT n = 1;
-    D3D11_VIEWPORT vp = {};
-    ctx->RSGetViewports(&n, &vp);
-    if (n >= 1) {
-        sig.vx = (int)vp.TopLeftX;
-        sig.vy = (int)vp.TopLeftY;
-        sig.vw = (int)vp.Width;
-        sig.vh = (int)vp.Height;
+    D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+    sig.viewports = (UINT)std::size(vp);
+    ctx->RSGetViewports(&sig.viewports, vp);
+    if (sig.viewports == 1) {
+        const auto &v = vp[0];
+        sig.vp = {(int)v.TopLeftX, (int)v.TopLeftY, (int)v.Width, (int)v.Height};
+        sig.valid = sig.rtW && sig.rtH && v.TopLeftX==sig.vp.x && v.TopLeftY==sig.vp.y &&
+                    v.Width==sig.vp.w && v.Height==sig.vp.h;
+        Ref<ID3D11RasterizerState> state;
+        ctx->RSGetState(state.Put());
+        D3D11_RASTERIZER_DESC desc{};
+        if (state) state->GetDesc(&desc);
+        if (desc.ScissorEnable) {
+            sig.scissor = true;
+            D3D11_RECT rect{};
+            UINT n=1;
+            ctx->RSGetScissorRects(&n,&rect);
+            if (n) sig.clip = {(int)rect.left,(int)rect.top,(int)(rect.right-rect.left),(int)(rect.bottom-rect.top)};
+        }
     }
-    sig.valid = sig.rtW > 0;
+    sig.Identify();
     return sig;
 }
 
@@ -782,16 +818,15 @@ bool PoolInterleaved(const Pool &P, DXGI_FORMAT fmt, UINT w, UINT h, LONGLONG no
 volatile LONG g_pausedDraws = 0;   // draws sent to the spatial path because their eye was mixed (tests)
 
 // Picks an existing stream to continue (rotating pool) or creates one. Caller holds g_streamLock.
-Stream *AttachStream(DevState *ds, ID3D11DeviceContext *ctx, TexState *ts, ViewEntry *ve, LONGLONG now, LinkGeo &geo)
+Stream *AttachStream(DevState *ds, const OutSig &sig, TexState *ts, ViewEntry *ve, LONGLONG now, LinkGeo &geo)
 {
-    OutSig sig = CaptureOutSig(ctx);
     Stream *s = nullptr;
     // When each eye has its own viewport in a larger render target, the viewport says which eye a
     // texture is, so textures drawn back to back there (the compositor draws every texture of
     // the app's swapchain each frame) are the same eye. Otherwise two textures bound moments
     // apart may be the two eyes, and only a later texture can continue a stream.
-    const bool eyeByViewport = sig.valid && (sig.vx != 0 || sig.vy != 0 || sig.vw < (int)sig.rtW || sig.vh < (int)sig.rtH);
-    if (g_cfg.linkPools && sig.valid) {
+    const bool eyeByViewport = sig.side >= 0;
+    if (g_cfg.linkPools && sig.valid && (eyeByViewport || (!g_cfg.scenePid && sig.kind==kLayoutUnknown))) {
         Stream *cand = nullptr;
         LinkGeo candGeo;
         int same = 0;
@@ -828,11 +863,14 @@ volatile LONG g_relinkLogBudget = 64;
 
 } // namespace
 
-StreamLink *ResolveStream(DevState *ds, ID3D11DeviceContext *ctx, ViewEntry *ve, LONGLONG now)
+StreamLink *ResolveStream(DevState *ds, const OutSig &sig, ViewEntry *ve, LONGLONG now)
 {
     TexState *ts = ve->tex.Get();
     const LONG gen = ts->probe ? ts->probe->gen : 0;
     if (StreamLink *l = FindLink(ts, ve->first, ve->count)) {
+        // A shared SRV can be sampled by a second, incompatible pass (e.g. the
+        // mirror). Never continue a history from the other eye on that pass.
+        if (l->stream && l->stream->sig.side!=sig.side) return nullptr;
         const bool hold = PoolHeld(l->pool, now);
         if (l->stream && (hold || gen != l->geoGen)) {
             // The content rectangle moved (the game renders into another part of the texture), or
@@ -859,7 +897,7 @@ StreamLink *ResolveStream(DevState *ds, ID3D11DeviceContext *ctx, ViewEntry *ve,
             l->geo = ContentGeo(ts);
             l->geoGen = gen;
             AcquireSRWLockExclusive(&g_streamLock);
-            l->stream = AttachStream(ds, ctx, ts, ve, now, l->geo);
+            l->stream = AttachStream(ds, sig, ts, ve, now, l->geo);
             l->written = false;
             ReleaseSRWLockExclusive(&g_streamLock);
         }
@@ -879,7 +917,7 @@ StreamLink *ResolveStream(DevState *ds, ID3D11DeviceContext *ctx, ViewEntry *ve,
     l.freedSeen = g_streamsFreed;
     if (g_cfg.maxStreams > 0 && CreateLinkBuffer(ds->dev.Get(), l)) {
         AcquireSRWLockExclusive(&g_streamLock);
-        l.stream = AttachStream(ds, ctx, ts, ve, now, l.geo);   // null: this slice range stays on the spatial path
+        l.stream = AttachStream(ds, sig, ts, ve, now, l.geo);   // null: this slice range stays on the spatial path
         ReleaseSRWLockExclusive(&g_streamLock);
     }
     return &l;
@@ -916,14 +954,10 @@ void StreamTouch(StreamLink *link, TexState *ts, LONGLONG now)
 
 namespace {
 
-// Which eye a stream shows: the viewport it is drawn into (left or right half of the compositor's
-// target), else the slice of a two-slice texture; -1 when neither says.
-int StreamSide(const Stream *s, const StreamLink *link, const TexState *ts)
+// Use the same evidence for gaze placement, history and telemetry.
+int StreamSide(const Stream *s, const StreamLink *, const TexState *)
 {
-    const OutSig &g = s->sig;
-    if (g.valid && g.rtW > 0 && g.vw > 0 && (UINT)g.vw < g.rtW) return (g.vx + g.vw / 2) < (int)g.rtW / 2 ? 0 : 1;
-    if (link->count == 1 && ts->src.ArraySize == 2) return (int)link->first;
-    return -1;
+    return s->sig.side;
 }
 
 // Where the region with history is this frame: centred, or around the gaze. It moves only once
@@ -1738,7 +1772,7 @@ void ContentHint(const char *who)
 
 int NotePool(const OutSig &sig, TexState *ts, StreamLink *link, LONGLONG now)
 {
-    const bool eye = sig.valid && (sig.vx != 0 || sig.vy != 0 || sig.vw < (int)sig.rtW || sig.vh < (int)sig.rtH);
+    const bool eye = sig.side >= 0;
     if (!eye) {
         if (link) link->pool = -1;
         return -1;
@@ -1793,7 +1827,7 @@ bool PoolMixed(const StreamLink *link, const TexState *ts, LONGLONG now)
     if (fresh) {
         P.mixedSince = now;
         LOGI("temporal: the textures drawn into the eye viewport (%d,%d %dx%d) are on different histories; FSR 1 for all "
-             "of them until they share one", P.sig.vx, P.sig.vy, P.sig.vw, P.sig.vh);
+             "of them until they share one", P.sig.vp.x, P.sig.vp.y, P.sig.vp.w, P.sig.vp.h);
     } else if (now - P.mixedSince > 10 * g_qpf.QuadPart) {
         // Not resolving (say the game renders each of them at a different size): stop holding the
         // histories for a while, then try again.
@@ -1801,7 +1835,7 @@ bool PoolMixed(const StreamLink *link, const TexState *ts, LONGLONG now)
         P.mixedSince = 0;
         LOGI("temporal: the eye viewport (%d,%d %dx%d) still has textures of different picture sizes after 10 s; FSR 1 there "
              "for 30 s, then trying again (restarting the game after a resolution change avoids this)",
-             P.sig.vx, P.sig.vy, P.sig.vw, P.sig.vh);
+             P.sig.vp.x, P.sig.vp.y, P.sig.vp.w, P.sig.vp.h);
     }
     return true;
 }
@@ -1822,7 +1856,7 @@ bool PoolEyeTexture(int pool, const TexState *ts, LONGLONG now)
 
 bool PoolHasUpscaledLike(const OutSig &sig, DXGI_FORMAT fmt, UINT w, UINT h, LONGLONG now, uint64_t notSerial, LONGLONG since)
 {
-    const bool eye = sig.valid && (sig.vx != 0 || sig.vy != 0 || sig.vw < (int)sig.rtW || sig.vh < (int)sig.rtH);
+    const bool eye = sig.side >= 0;
     if (!eye) return false;
     for (int i = 0; i < g_poolN; ++i) {
         const Pool &P = g_pools[i];

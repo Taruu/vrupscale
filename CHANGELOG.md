@@ -1,5 +1,12 @@
 # Change log
 
+## 0.7.2 • Stereo measurement preview
+
+- Separate measured eyes from texture pools. Clear stale sizes and paired GPU timings on expiry, scene or configuration changes, and passthrough.
+- Recognize horizontal and vertical halves, single slices of stereo inputs and outputs, and enabled half-screen scissors. Reject conflicting evidence and monoscopic reuse.
+- Compare streaming scene size with the SteamVR recommendation and per-game percentage. Pause automatic measurement while VR View is open on detected PICO and Steam Link routes.
+- Add a standalone OpenVR stereo target, optional offline GPU checks and numeric layout tracing. The controller and proxy use protocol v8 and must be updated together.
+
 ## 0.7.1 - Headset visibility check
 
 - Tint now draws a fixed yellow frame with a cyan 3x3 grid and dark outlines in each processed eye. Turn it off after checking the headset.

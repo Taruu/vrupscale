@@ -27,6 +27,11 @@ check('unexpected archive member',empty|{'../secret':'private-string'},2)
 check('malformed trace',empty|{'frames.jsonl':'{"type":"gpu","ms":NaN}\n'},2)
 check('unknown status mode',empty|{'status.txt':'connected=1\nactive=private-string\n'},2)
 check('no arbitrary fields',empty|{'frames.jsonl':'{"type":"gpu","ms":"private-string"}\n'},2)
+layout='{"type":"layout","kind":2,"eye":1,"eligible":1}\n'
+assert b'vertical 1' in check('vertical layout',empty|{'frames.jsonl':layout},0)
+check('invalid layout kind',empty|{'frames.jsonl':layout.replace('"kind":2','"kind":8')},2)
+check('invalid layout eye',empty|{'frames.jsonl':layout.replace('"eye":1','"eye":3')},2)
+check('invalid layout eligibility',empty|{'frames.jsonl':layout.replace('"eligible":1','"eligible":3')},2)
 check('invalid dispatch',empty|{'frames.jsonl':'{"type":"dispatch","updated":1,"history":1,"reset":0,"composition":100,"fxaa":32,"outer":0}\n'},1)
 session='verified=1\nprofileEnabled=1\nautomatic=1\noriginal0=2160x2160\noriginal1=2160x2160\nrequestedPixelPercent=59.172\n'
 info='connected=1\nrequested=hybrid\nactive=hybrid\nhooks=1\nmixedEyes=0\n'

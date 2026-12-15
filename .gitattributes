@@ -5,3 +5,7 @@ src/gen/shaders.bin binary
 *.csv text eol=lf
 *.zip binary
 *.png binary
+
+# Preserve the supplied plan and pinned OpenVR header byte for byte.
+docs/plans/VRUpscale-Next-Implementation-Plan.md -text -whitespace
+third_party/openvr/openvr_capi.h -text -whitespace

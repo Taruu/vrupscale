@@ -1,6 +1,27 @@
 # Hardware debugging checklist
 
-**Live validation is pending.** Local D3D11 tests use synthetic eye textures. They cannot establish that a given game, headset or encoder uses the expected compositor surfaces. Keep the standard package in preview until the relevant route passes.
+**Live stereo validation is pending.** On 15 December 2026 the grid reached the PICO 4 Pro over Steam Link. PICO Connect showed no grid with VR View closed. Neither route produced a confirmed live pair. Keep both at Native 1.00× until the relevant route passes. The [hardware handoff](https://github.com/Taruu/vrupscale/blob/codex/vrupscale-next/docs/plans/2026-12-15-hardware-follow-up.md) records the measurements and next tests.
+
+## Standalone stereo check
+
+Start with Steam Link and no game. Use **Install / update** from this package with SteamVR closed. Close `vrupscale.exe` before the check, including any copy launched at SteamVR startup. Keep the SteamVR dashboard and **VR View** closed. Launch `StereoCheck.cmd` after SteamVR connects. The check keeps SteamVR running when it ends. To cancel, press Esc on the PC.
+
+The SteamVR dashboard is the floating menu inside the headset. On the tested PICO setup, one short press of the left system button toggles it. The startup prompt gives you 90 seconds and reports whether it is waiting for the dashboard, the active scene, focus or headset tracking. Run `StereoCheck.exe --probe` to read dashboard, connection and tracking status in an already running session without submitting frames.
+
+| Time | What to see in the headset | What the test submits |
+|---|---|---|
+| 0–3 s | Circular target, warm and blue panels, no cyan grid | 1488² left, 1584² right |
+| 3–7 s | Yellow frame and cyan grid in both eyes | Same unequal sizes to identify the two input paths in the trace |
+| 7–22 s | Same continuous grid | Two independent 1728² textures |
+| 22–25 s | Target returns to normal | Same 1728² inputs, passthrough |
+
+The test draws the room and target using a tracked pose. Only the proxy supplies the grid. The renderer sets the submitted sizes for this scene alone. Native refers to a 1.00× proxy factor. The test does not write SteamVR resolution or game profiles. Surface sizes in the first seven seconds are intentional and do not count as a verified pair.
+
+**INCONCLUSIVE** means the test could not verify stereo processing, even if the room rendered smoothly. Record what each eye saw, whether the grid stayed on and whether the target returned to normal. Keep automatic scaling off if either eye is missing, flickering, or unmeasured. The check writes `stereo-*.txt` under `%LOCALAPPDATA%\VRUpscaleNext` and requests a 12-second numeric trace in `frames.jsonl`. No eye images, poses or texture addresses go into the trace. Layout values are 0 unknown, 1 horizontal halves, 2 vertical halves, 3 output slice, 4 input slice, 5 horizontal scissor, 6 vertical scissor and 7 conflicting evidence. A valid layout is still subject to the scene size and independent-input checks. A desktop mirror alone cannot prove headset processing.
+
+Steam Link may send each eye to a separate full-size render target. StereoCheck can use this run’s unequal markers to group subsequent 1728² draws offline. This comparison is diagnostic only. Target aliases are temporary and do not authorize automatic resolution changes.
+
+`StereoCheck.exe --plain` runs the scene without controlling the proxy. The `--offline` and `--offline-gpu` switches test the target on WARP or D3D11 without calling OpenVR. Use the complete extracted package in each case.
 
 ## Compatibility matrix
 
@@ -8,8 +29,8 @@
 |---|---|---|---|
 | GeForce RTX 3080, driver 621.01, synthetic D3D11 | See [software results](BENCHMARKS.md) | [Lab results](EXPERIMENTS.md) | Live SteamVR composition and encoding |
 | PICO 4, PICO Connect, SteamVR | Untested | Lab only | Verify both eyes on this model |
-| PICO 4 Pro, PICO Connect 10.6.6 | Failed sustained Tint check in VRChat | Untested | Verify the headset image with VR View closed |
-| PICO 4 Pro, Steam Link | Native grid stayed visible with VR View closed | Untested | Verify left and right eye tracking before automatic scaling |
+| PICO 4 Pro, PICO Connect 10.6.6 | No grid in the headset, zero jobs with VR View closed | Untested | Find a supported processing point for this route |
+| PICO 4 Pro, Steam Link | Native headset grid confirmed with VR View closed | Untested | Separate targets seen in the trace. Live pairing remains unverified |
 | PICO 4, Steam Link | Untested | Lab only | Verify both eyes and compression |
 | Quest 2, Steam Link | Untested | Lab only | Verify both eyes and compression |
 | Virtual Desktop, SteamVR mode | Untested | Lab only | Check that the selected route passes through SteamVR |

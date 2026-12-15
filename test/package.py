@@ -19,8 +19,8 @@ with zipfile.ZipFile(archive) as z:
         assert leaf.lower() not in names
         names.add(leaf.lower())
     assert {p for p in names if p.endswith(('.dll','.exe'))}=={
-        'vrupscale.exe','openvr_api.dll','payload/dxgi.dll','selftest/dxgi.dll','selftest/selftest.exe'}
-    assert {'preflight.cmd','restore.cmd','selftest/selftest.cmd','readme.md','docs/recovery.md','docs/hardware.md'}<=names
+        'vrupscale.exe','stereocheck.exe','openvr_api.dll','payload/dxgi.dll','selftest/dxgi.dll','selftest/selftest.exe'}
+    assert {'stereocheck.cmd','preflight.cmd','restore.cmd','selftest/selftest.cmd','readme.md','docs/recovery.md','docs/hardware.md'}<=names
     assert len([p for p in names if p.startswith('licenses/')])>=5
     if '--gpu' in sys.argv:
         assert {'docs/benchmarks.md','docs/build.md','docs/experiments.md','docs/hardware.md'}<=names
@@ -36,7 +36,7 @@ with zipfile.ZipFile(archive) as z:
 pkg=temp/name
 def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
-for exe in ('vrupscale.exe','openvr_api.dll','payload/dxgi.dll','selftest/dxgi.dll','selftest/selftest.exe'):
+for exe in ('vrupscale.exe','StereoCheck.exe','openvr_api.dll','payload/dxgi.dll','selftest/dxgi.dll','selftest/selftest.exe'):
     raw=(pkg/exe).read_bytes()
     pe=struct.unpack_from('<I',raw,60)[0]
     assert raw[0:2]==b'MZ' and raw[pe:pe+6]==b'PE\0\0\x64\x86'
@@ -63,6 +63,11 @@ mock=(pkg/'vrupscale.exe').read_bytes()
 settings=temp/'steamvr.vrsettings'
 env.update(TEMP=str(temp),TMP=str(temp),LOCALAPPDATA=str(temp),VRUPSCALE_TEST_STEAMVR_FLAG=str(temp/'offline'),
            VRUPSCALE_TEST_VRSETTINGS=str(settings),VRUPSCALE_TEST_OPENVR=str(temp/'NoOpenVR.dll'))
+for flag in (['--offline','--offline-gpu'] if '--gpu' in sys.argv else ['--offline']):
+    sp.run([pkg/'StereoCheck.exe',flag],cwd=pkg,env=env,timeout=30,check=True)
+probe=sp.run([pkg/'StereoCheck.exe'],cwd=pkg,env=env,capture_output=True,timeout=10)
+assert probe.returncode==2 and b'start SteamVR first' in probe.stdout
+print('PASS standalone checks refuse to start SteamVR',flush=True)
 store=temp/'VRUpscaleNext'
 def app(*args,code=0):
     got=sp.run([pkg/'vrupscale.exe',*map(str,args)],env=env,cwd=pkg,timeout=20).returncode

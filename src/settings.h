@@ -83,6 +83,7 @@ inline void VuValidate(VuSettings &s)
     if (s.minWidth < 0 || s.minWidth > 16384) s.minWidth = 1000;
     if (s.minHeight < 0 || s.minHeight > 16384) s.minHeight = 1000;
     if (s.targetW > 16384 || s.targetH > 16384) s.targetW = s.targetH = 0;
+    if (!s.referenceW || !s.referenceH || s.referenceW > 16384 || s.referenceH > 16384) s.referenceW = s.referenceH = 0;
     s.refreshHz = VuNumber(s.refreshHz, 20, 500, 0);
 }
 inline float VuPixelRatio(const VuSettings &s)

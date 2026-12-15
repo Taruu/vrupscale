@@ -455,7 +455,9 @@ struct QJob {
     ViewEntry *ve;        // owned reference while queued
     StreamLink *link;     // temporal mode: the slices' history link (its stream may be null)
     UINT first, count;    // slices
-    int side;             // the eye, if the viewport it is drawn into says (0 left, 1 right; -1 not known)
+    int side;             // 0 left, 1 right, -1 if unclassified or outside the scene size
+    OutSig sig;
+    int slot;
 };
 
 struct CtxState {
@@ -1304,6 +1306,7 @@ void RunJobs(CtxState *cs, SJob *spatial, int ns, TJob *tj, int nt, LONGLONG now
         qs->batchId = g_jobBatches;
         qs->pair = ds->timedPair = GazePairId();
         qs->eyes = eyes;
+        qs->eyeEpoch = EyeEpoch();
         ctx->Begin(qs->dj.Get());
         ctx->End(qs->t0.Get());
         ds->activeBatch = (int)(qs - ds->q);
@@ -1665,6 +1668,8 @@ void ApplyConfig(const Config &nc, const char *source)
     ReleaseSRWLockExclusive(&g_cfgLock);
     ControlNoteState(nc);   // (so that the app saving this state later is recognised: ReloadConfig)
     if (switchScene) ResetScene();
+    if (replan || nc.enabled!=old.enabled || nc.referenceW!=old.referenceW || nc.referenceH!=old.referenceH)
+        ResetMeasurements();
     if (replan || nc.enabled != old.enabled) TemporalResetAll(switchScene ? "scene switch" : "mode or size change");
     char excl[160] = "";
     size_t len = 0;
@@ -1788,17 +1793,23 @@ namespace {
 int CollectJobs(CtxState *cs, ID3D11DeviceContext *ctx, LONGLONG now, QJob *out, int max)
 {
     const bool temporal = IsTemporal(g_cfg.mode);
-    const OutSig sig = CaptureOutSig(ctx);   // which eye (viewport) this draw renders
-    const int side = (sig.valid && sig.rtW > 0 && sig.vw > 0 && (UINT)sig.vw < sig.rtW)
-                         ? ((sig.vx + sig.vw / 2) < (int)sig.rtW / 2 ? 0 : 1) : -1;
+    const OutSig output = CaptureOutSig(ctx);
     int n = 0;
     for (int s = 0; s <= cs->hi && n < max; ++s) {
         ViewEntry *ve = cs->bound[s];
         if (!ve) continue;
         TexState *ts = ve->tex.Get();
         if (ts->failed) continue;
-        QJob j = { ve, nullptr, 0, ts->src.ArraySize, side };
-        StreamLink *link = temporal ? ResolveStream(cs->ds, ctx, ve, now) : nullptr;
+        OutSig sig=output;
+        sig.Identify(ts->src.ArraySize,ve->first,ve->count);
+        const LinkGeo cg=ContentGeo(ts);
+        // Keep image processing independent of the controller's measurement filter.
+        // Background, encoder and mirror passes can also have convincing half views.
+        const bool eligible = !g_cfg.referenceW || (abs((int)cg.cw-(int)g_cfg.referenceW)<=16 &&
+                                                    abs((int)cg.ch-(int)g_cfg.referenceH)<=16);
+        QJob j = { ve, nullptr, 0, ts->src.ArraySize, eligible ? sig.side : -1, sig, s };
+        StreamLink *link = temporal && sig.kind!=kLayoutConflict && (!ManagedScene() || sig.side>=0)
+                         ? ResolveStream(cs->ds, sig, ve, now) : nullptr;
         if (link) {
             j.link = link;
             j.first = link->first;
@@ -1806,19 +1817,20 @@ int CollectJobs(CtxState *cs, ID3D11DeviceContext *ctx, LONGLONG now, QJob *out,
             if (link->stream) StreamTouch(link, ts, now);
         }
         const int pool = NotePool(sig, ts, link, now);
-        {
-            const LinkGeo cg = ContentGeo(ts);
-            const bool knownEye = PoolEyeTexture(pool, ts, now);
-            if ((knownEye || ts->src.ArraySize == 2) && side >= 0) {
-                NoteDevice(cs->ds);
-                NoteEye(side, cg.cw, cg.ch, cg.outW, cg.outH);
-            }
-            ControlNoteTextureUse(ve->ctlToken, knownEye, cg.full ? 0u : cg.cw, cg.full ? 0u : cg.ch,
-                                  cg.full ? 0u : cg.outW, cg.full ? 0u : cg.outH);
+        const bool knownEye = j.side>=0 && (PoolEyeTexture(pool, ts, now) || ts->src.ArraySize==2);
+        ControlNoteTextureUse(ve->ctlToken, knownEye, cg.full ? 0u : cg.cw, cg.full ? 0u : cg.ch,
+                              cg.full ? 0u : cg.outW, cg.full ? 0u : cg.outH);
+        if (Tracing()) {
+            const auto &d=ts->src;
+            LogMetric(true,R"({"type":"layout","tick":%lu,"input":%llu,"w":%u,"h":%u,"format":%u,"layers":%u,"first":%u,"exposed":%u,"slot":%d,"target":%u,"rtW":%u,"rtH":%u,"rtFormat":%u,"rtLayers":%u,"rtFirst":%u,"rtCount":%u,"views":%u,"x":%d,"y":%d,"vw":%d,"vh":%d,"scissor":%d,"sx":%d,"sy":%d,"sw":%d,"sh":%d,"kind":%u,"eye":%d,"eligible":%d})",
+                      GetTickCount(),(unsigned long long)ts->serial,d.Width,d.Height,(UINT)d.Format,d.ArraySize,ve->first,ve->count,s,
+                      sig.targetId,sig.rtW,sig.rtH,sig.rtFmt,sig.layers,sig.slice,sig.count,sig.viewports,
+                      sig.vp.x,sig.vp.y,sig.vp.w,sig.vp.h,(int)sig.scissor,sig.clip.x,sig.clip.y,sig.clip.w,sig.clip.h,
+                      (unsigned)sig.kind,sig.side,(int)eligible);
         }
         bool dup = false;
         for (int k = 0; k < n; ++k)
-            if (out[k].ve->tex.Get() == ts && out[k].link == j.link && out[k].first == j.first && out[k].count == j.count) dup = true;
+            if (out[k].ve->tex.Get() == ts && out[k].link == j.link && out[k].first == j.first && out[k].count == j.count && out[k].side == j.side) dup = true;
         if (!dup) out[n++] = j;
     }
     return n;
@@ -1837,6 +1849,13 @@ void SelectAndRun(CtxState *cs, ID3D11DeviceContext *ctx, const QJob *cand, int 
         ViewEntry *ve = cand[i].ve;
         TexState *ts = ve->tex.Get();
         if (ts->failed) continue;
+        // Measure before deduplication. A later draw may expose the eye layout
+        // even when an earlier pass already processed this texture.
+        // Do not renew evidence from a recorded list after a scene/config change.
+        if (cs->immediate && g_cfg.enabled && ve->gen==g_cfgGen && cand[i].side>=0) {
+            NoteDevice(cs->ds);
+            NoteEye(cand[i].sig,ve,ContentGeo(ts));
+        }
         // Spatial work is either the whole texture (spatial modes) or just this view's slices
         // (a temporal-mode range without a history), each with its own dedupe stamp.
         LONGLONG *stamp = &ts->lastQpc;
@@ -1872,19 +1891,19 @@ void SelectAndRun(CtxState *cs, ID3D11DeviceContext *ctx, const QJob *cand, int 
         unsigned eyes = 0;
         // Count actual jobs. A spatial array update often writes both slices on
         // the first viewport draw. The other draw is then deduplicated.
-        auto cover=[&](ViewEntry *v,UINT first,UINT count,int side) {
+        auto cover=[&](ViewEntry *v,UINT count,int side) {
             const bool stereo=v->tex->src.ArraySize==2;
+            if (side<0) return;
             if (stereo && count==2) eyes|=3u;
             else if (side==0 || side==1) eyes|=1u<<side;
-            else if (stereo && first<2) eyes|=1u<<first;
         };
         for (int i=0;i<ns;++i) {
             auto &j=spatial[i];
-            cover(j.ve,j.first,j.count,j.side);
+            cover(j.ve,j.count,j.side);
         }
         for (int i=0;i<nt;++i) {
             auto &j=tj[i];
-            cover(j.ve,j.link->first,j.link->count,j.side);
+            cover(j.ve,j.link->count,j.side);
         }
         GazeBeginPair(eyes, now);
         RunJobs(cs, spatial, ns, tj, nt, now, eyes);
@@ -2005,7 +2024,7 @@ void OnBeforeDraw(ID3D11DeviceContext *ctx)
         bool dup = false;
         for (auto &p : cs->pending)
             if (p.ve->tex.Get() == cand[i].ve->tex.Get() && p.link == cand[i].link && p.first == cand[i].first &&
-                p.count == cand[i].count)
+                p.count == cand[i].count && p.side == cand[i].side)
                 dup = true;
         if (dup || cs->pending.size() >= 16) continue;
         cand[i].ve->AddRef();
@@ -2056,7 +2075,7 @@ void OnBeforeExecuteCommandList(ID3D11DeviceContext *ctx, ID3D11CommandList *cl)
         for (auto &j : jl->jobs) {
             bool dup = false;
             for (auto &p : cs->pending)
-                if (p.ve->tex.Get() == j.ve->tex.Get() && p.link == j.link && p.first == j.first && p.count == j.count) dup = true;
+                if (p.ve->tex.Get() == j.ve->tex.Get() && p.link == j.link && p.first == j.first && p.count == j.count && p.side == j.side) dup = true;
             if (dup || cs->pending.size() >= 16) continue;
             j.ve->AddRef();
             cs->pending.push_back(j);

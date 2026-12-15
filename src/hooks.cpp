@@ -461,8 +461,10 @@ volatile LONG g_mtLogBudget = 8;
 void *g_openDevs[8];   // devices already named in the log (identity only, never dereferenced)
 SRWLOCK g_openDevsLock = SRWLOCK_INIT;
 
-// Every shared texture the compositor opens is about to be drawn with: make sure the device's
-// immediate context still runs through hooked bodies (it may have switched variants since).
+// Recheck the immediate context before a possible draw. The device may
+// have switched context variants since the last shared resource opened.
+// An open proves resource sharing only. PICO Connect opened both scene inputs
+// while presenting without any matching draw. Keep eye accounting at draw time.
 void AfterOpen(ID3D11Device *dev, IUnknown *obj, REFIID riid, const char *how)
 {
     if (g_shuttingDown || InVu()) return;

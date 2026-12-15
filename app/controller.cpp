@@ -96,6 +96,32 @@ Scene CurrentScene()
     out.key=key;
     using Target=void (__stdcall*)(uint32_t*,uint32_t*);
     ((Target)sys[0])(&out.w,&out.h);
+    // Use only the driver class. Never persist or export arbitrary HMD properties.
+    using Name=uint32_t (__stdcall*)(uint32_t,int,char*,uint32_t,int*);
+    if (sys[28]) for (int id:{1054,1000}) {
+        char driver[64]{};
+        int e=0;
+        uint32_t n=((Name)sys[28])(0,id,driver,sizeof(driver),&e);
+        if (e || n<2 || n>sizeof(driver) || driver[n-1]) continue;
+        if (!_stricmp(driver,"vrlink")) out.route=StreamRoute::SteamLink;
+        if (!_stricmp(driver,"pico") || !_stricmp(driver,"picoxr")) out.route=StreamRoute::Pico;
+        if (out.route!=StreamRoute::Unknown) break;
+    }
+    if (out.route!=StreamRoute::Unknown) {
+        auto cfg=(void**)vr.Interface("FnTable:IVRSettings_003");
+        using ReadInt=int32_t (__stdcall*)(const char*,const char*,int*);
+        using ReadBool=bool (__stdcall*)(const char*,const char*,int*);
+        if (cfg && cfg[6]) {
+            int e=0, value=((ReadInt)cfg[6])(key,"resolutionScale",&e);
+            if (!e && value>=1 && value<=1000) out.appPercent=value;
+            else if (e==5) out.appPercent=100; // unset, no per-application override
+        }
+        if (cfg && cfg[5]) {
+            int e=0;
+            bool open=((ReadBool)cfg[5])("steamvr","showMirrorView",&e);
+            if (!e) out.mirror=open;
+        }
+    }
     using Frequency=float (__stdcall*)(uint32_t,int,int*);
     if (sys[23]) out.hz=((Frequency)sys[23])(0,2002,&err);
     if (err || !(out.hz>=20 && out.hz<=500)) out.hz=0;
@@ -142,6 +168,15 @@ void Controller::Send(VuSettings next, bool force)
     next.scenePid=data.scene.pid;
     next.sceneTag=Tag(data.scene.key);
     next.refreshHz=data.scene.hz;
+    next.referenceW=next.referenceH=0;
+    if (next.enabled && data.scene.route!=StreamRoute::Unknown && data.scene.appPercent) {
+        // The global target already includes SteamVR's global scaling. The app
+        // override is an area percentage. Keep a fixed baseline after a reduction.
+        const double ratio=sqrt(data.scene.appPercent/100.);
+        const bool reduced=next.targetW && next.targetH;
+        next.referenceW=(uint32_t)lround(reduced ? next.targetW/VuFactor(next) : data.scene.w*ratio);
+        next.referenceH=(uint32_t)lround(reduced ? next.targetH/VuFactor(next) : data.scene.h*ratio);
+    }
     snprintf(next.runtime,sizeof(next.runtime),"%s",data.scene.runtime.c_str());
     VuValidate(next);
     memcpy(next.eyeProj,data.scene.projection,sizeof(next.eyeProj));
@@ -173,6 +208,7 @@ const char *PauseCode(PauseCause cause)
     case PauseCause::InvalidTarget: return "invalid_target";
     case PauseCause::Disconnected: return "controller_disconnected";
     case PauseCause::MissingPair: return "missing_pair";
+    case PauseCause::Mirror: return "mirror_open";
     case PauseCause::MismatchedEyes: return "asymmetric_eyes";
     case PauseCause::OwnerChanged: return "scene_changed";
     case PauseCause::ApplyFailed: return "request_failed";
@@ -226,7 +262,7 @@ const Snapshot &Controller::Tick(bool compare)
         retry=now;
         if (Restore() && phase==Paused && !conflict) phase=Idle;
     }
-    const bool changed=data.scene.key!=scene.key || data.scene.pid!=scene.pid || process!=st.pid || live!=connected;
+    const bool changed=data.scene.key!=scene.key || data.scene.pid!=scene.pid || data.scene.route!=scene.route || process!=st.pid || live!=connected;
     const auto path=ProfilePath(scene.key);
     uint64_t m=Modified(path);
     bool reload=changed || m!=stamp;
@@ -246,7 +282,10 @@ const Snapshot &Controller::Tick(bool compare)
         }
         calibrating=st.gaze.calState==kVuCalRunning;
     }
-    const bool restart=changed || data.profile.enabled!=profile.enabled || data.profile.automatic!=profile.automatic ||
+    const bool newReference=scene.route!=StreamRoute::Unknown && !ownScale &&
+        (scene.w!=data.scene.w || scene.h!=data.scene.h || scene.appPercent!=data.scene.appPercent);
+    const bool restart=changed || newReference || (phase==Paused && data.cause==PauseCause::Mirror && scene.mirror==0) ||
+                       data.profile.enabled!=profile.enabled || data.profile.automatic!=profile.automatic ||
                        VuPixelRatio(data.profile)!=VuPixelRatio(profile);
     connected=data.live=live;
     process=st.pid;
@@ -310,6 +349,14 @@ const Snapshot &Controller::Tick(bool compare)
             factor<=1.001f? L"Native size. SteamVR resolution unchanged." : L"Manual resolution. No SteamVR settings changed.";
         return data;
     }
+    if (scene.route!=StreamRoute::Unknown && scene.mirror==1) {
+        Pause(PauseCause::Mirror,L"Close SteamVR VR View to measure the headset stream. Automatic scaling paused.");
+        return data;
+    }
+    if (scene.route!=StreamRoute::Unknown && !scene.appPercent) {
+        Pause(PauseCause::InvalidTarget,L"Could not read the per-game resolution. Automatic scaling paused.");
+        return data;
+    }
     if (phase==Idle) {
         if (!scene.w || !scene.h || scene.w>16384 || scene.h>16384) {
             Pause(PauseCause::InvalidTarget,L"No valid SteamVR render target. Use manual resolution.");
@@ -328,13 +375,17 @@ const Snapshot &Controller::Tick(bool compare)
         Pause(PauseCause::Disconnected,L"Controller connection interrupted. Restart the profile to resume.");
         return data;
     }
+    // A fast poll or repeated passes for one eye must not count the same
+    // pair toward stability twice. Wait for both timestamps to advance.
     bool distinct=st.eyes[0].tick!=lastEye[0] && st.eyes[1].tick!=lastEye[1];
     if (distinct) for (int i=0;i<2;++i) lastEye[i]=st.eyes[i].tick;
     if (phase==Measuring) {
         data.message=L"Measuring the original submission in both eyes…";
         if (now-start>7000) { Pause(PauseCause::MissingPair,L"Could not identify both eyes. Resolution unchanged."); return data; }
-        if (!ack || !distinct || !Fresh(st.eyes,now)) return data;
+        if (!ack || !Fresh(st.eyes,now)) { stable=0; return data; }
+        if (!distinct) return data;
         if (restoreW && (abs(int(restoreW)-int(st.eyes[0].w))>16 || abs(int(restoreH)-int(st.eyes[0].h))>16)) {
+            stable=0;
             data.message=L"Waiting for the original resolution before applying the next scale…";
             return data;
         }
@@ -347,7 +398,8 @@ const Snapshot &Controller::Tick(bool compare)
         }
         restoreW=restoreH=0;
         Scene confirmed=CurrentScene();
-        if (confirmed.pid!=scene.pid || confirmed.key!=scene.key) {
+        if (confirmed.pid!=scene.pid || confirmed.key!=scene.key || confirmed.route!=scene.route ||
+            confirmed.mirror==1 || confirmed.appPercent!=scene.appPercent || confirmed.w!=scene.w || confirmed.h!=scene.h) {
             Pause(PauseCause::OwnerChanged,L"Scene changed before the resolution request. Passthrough.");
             return data;
         }

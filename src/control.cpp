@@ -17,15 +17,38 @@ bool g_managed = false;
 DWORD g_traceStart = 0, g_traceLength = 0;
 int g_requested = kVuModeFsr;
 VuEye g_eyes[2]{};
+struct EyeSource {
+    OutSig sig;
+    uint64_t serial=0;
+    UINT first=0, count=0, format=0, layers=0;
+};
+EyeSource g_sources[2]{};
+uint32_t g_eyeEpoch=1;
 float g_samples[1024]{};
 uint32_t g_sampleCount = 0, g_pairCount = 0;
 float g_pairs[512]{};
 struct PendingPair { uint32_t id, mask; float ms; };
 PendingPair g_pending[16]{};
-void ClearSamples()
+void ClearPairTiming()
 {
-    g_sampleCount=g_pairCount=0;
+    ++g_eyeEpoch;
+    g_pairCount=0;
     memset(g_pending,0,sizeof(g_pending));
+}
+void ClearEyes()
+{
+    for (auto &e : g_eyes) e={};
+    for (auto &s : g_sources) s={};
+    ClearPairTiming();
+}
+void ExpireEyes(DWORD now)
+{
+    for (int i=0;i<2;++i) {
+        if (!g_eyes[i].frames || now-g_eyes[i].tick <= 700) continue;
+        g_eyes[i]={};
+        g_sources[i]={};
+        ClearPairTiming();
+    }
 }
 const DevState *g_adapter = nullptr;
 HANDLE g_map = nullptr;
@@ -97,6 +120,8 @@ void ConfigToSettings(const Config &c, VuSettings &s)
     s.pixelPercent = c.pixelPercent;
     s.scenePid = c.scenePid;
     s.sceneTag = c.sceneTag;
+    s.referenceW = c.referenceW;
+    s.referenceH = c.referenceH;
     s.targetW = c.targetW;
     s.targetH = c.targetH;
     s.refreshHz = c.refreshHz;
@@ -144,6 +169,8 @@ void SettingsToConfig(const VuSettings &s, Config &c)
     c.pixelPercent = s.pixelPercent;
     c.scenePid = s.scenePid;
     c.sceneTag = s.sceneTag;
+    c.referenceW = s.referenceW;
+    c.referenceH = s.referenceH;
     c.targetW = s.targetW;
     c.targetH = s.targetH;
     c.refreshHz = s.refreshHz;
@@ -187,6 +214,7 @@ void Publish()
     st.pid = GetCurrentProcessId();
     st.tick = now;
     snprintf(st.version, sizeof(st.version), "%s", VU_VERSION_STR);
+    ExpireEyes(now);
     memcpy(st.eyes, g_eyes, sizeof(g_eyes));
     st.drops = LogDrops();
     st.resets = g_stats.resets;
@@ -217,7 +245,7 @@ void Publish()
         auto pct = [&](UINT p) { return v[(p * st.gpuSamples+99)/100-1]; };
         st.median = pct(50); st.p95 = pct(95); st.p99 = pct(99);
     }
-    st.pairSamples=std::min(g_pairCount,512u);
+    if (g_eyes[0].frames && g_eyes[1].frames) st.pairSamples=std::min(g_pairCount,512u);
     st.pairMedian=st.pairP95=st.pairP99=-1;
     if (st.pairSamples) {
         float v[512];
@@ -301,13 +329,21 @@ std::wstring ControlChannelName(bool realCompositor)
 
 bool ManagedScene() { return g_managed; }
 
+void ResetMeasurements()
+{
+    ClearEyes();
+    g_sampleCount=0;
+    g_lastPublish=0; // the next control tick must publish the cleared snapshot
+}
+
+uint32_t EyeEpoch() { return g_eyeEpoch; }
+
 void NoteDevice(DevState *ds)
 {
     if (g_adapter != ds) {
         if (g_adapter) TemporalResetAll("device changed");
         g_adapter = ds;
-        ClearSamples();
-        memset(g_eyes, 0, sizeof(g_eyes));
+        ResetMeasurements();
     }
 }
 
@@ -317,7 +353,7 @@ void NoteGpu(float ms, const QuerySet &q)
     g_samples[g_sampleCount++ % 1024] = ms;
     // Sum GPU work of two complementary timed eye draws, or use one timed stereo
     // batch. Exclude time between draws, unmatched and ambiguous samples.
-    if (q.eyes && q.pair) {
+    if (q.eyes && q.pair && q.eyeEpoch==g_eyeEpoch) {
         auto &p=g_pending[q.pair%16];
         if (p.id!=q.pair) p={q.pair,0,0};
         if (!(p.mask&q.eyes)) {
@@ -329,18 +365,44 @@ void NoteGpu(float ms, const QuerySet &q)
     if (Tracing()) LogMetric(true, R"({"type":"gpu","pair":%u,"batch":%u,"ms":%.5f})",q.pair,q.batchId,ms);
 }
 
-void NoteEye(int side, UINT w, UINT h, UINT ow, UINT oh)
+void NoteEye(const OutSig &sig, const ViewEntry *ve, const LinkGeo &geo)
 {
-    if (side < 0 || side > 1) return;
-    auto &e = g_eyes[side];
-    e.w = w; e.h = h; e.outW = ow; e.outH = oh;
-    e.tick = GetTickCount(); ++e.frames;
+    const int side=sig.side;
+    if (side<0 || side>1 || !geo.cw || !geo.ch) return;
+    const DWORD now=GetTickCount();
+    ExpireEyes(now);
+    const auto *ts=ve->tex.Get();
+    const auto &d=ts->src;
+    auto &e=g_eyes[side];
+    const auto &other=g_eyes[1-side];
+    const auto &src=g_sources[side], &peer=g_sources[1-side];
+    // A mirror or overlay can reuse an exact viewport. Do not combine passes,
+    // unrelated formats or an old view with one half of a new scene.
+    auto matches=[&](const VuEye &x, const EyeSource &s) {
+        return x.w==geo.cw && x.h==geo.ch && x.outW==geo.outW && x.outH==geo.outH &&
+               s.format==(UINT)d.Format && s.layers==d.ArraySize;
+    };
+    if ((e.frames && (!matches(e,src) || !(src.sig==sig))) ||
+        (other.frames && (now-other.tick>=120 || !matches(other,peer) || !sig.SamePair(peer.sig)))) {
+        ClearEyes();
+    } else if (other.frames && peer.serial==ts->serial &&
+               ve->first<peer.first+peer.count && peer.first<ve->first+ve->count) {
+        // The same mono image drawn twice cannot prove two independent inputs.
+        ClearEyes();
+        return;
+    }
+    g_sources[side]={sig,ts->serial,ve->first,ve->count,(UINT)d.Format,d.ArraySize};
+    e.w=geo.cw; e.h=geo.ch; e.outW=geo.outW; e.outH=geo.outH;
+    e.layout=sig.kind;
+    e.tick=now;
+    ++e.frames;
 }
 
 void NoteRegion(int side, UINT w, UINT h, UINT pw, UINT ph)
 {
     if (side < 0 || side > 1) return;
     auto &e = g_eyes[side];
+    if (!e.frames) return;
     e.visibleW=w; e.visibleH=h; e.workW=pw; e.workH=ph;
 }
 
@@ -599,8 +661,7 @@ void ControlTick()
                 s.enabled != nc.enabled || VuFactor(s) != nc.upscaleFactor || s.patch!=nc.patch ||
                 s.temporalArea!=nc.temporalArea || s.gazeFollow!=nc.gazeFollow || s.gazeArea!=nc.gazeArea ||
                 s.processingArea!=nc.processingArea || s.sharpness!=nc.sharpness || s.fxaa!=nc.fxaa) {
-                memset(g_eyes, 0, sizeof(g_eyes));
-                ClearSamples();
+                ResetMeasurements();
                 AcquireSRWLockExclusive(&g_ctlLock);
                 g_texN = 0;
                 ReleaseSRWLockExclusive(&g_ctlLock);
@@ -612,6 +673,7 @@ void ControlTick()
             SettingsToConfig(s, nc);
             SanitizeConfig(nc);
             ApplyConfig(nc, "the vrupscale app");
+            g_lastPublish=0; // acknowledge the sequence in this tick, including a stop
         }
     }
     if (g_managed && g_cfg.enabled && stale()) {

@@ -9,6 +9,7 @@ Run from the repository root in PowerShell.
 ```powershell
 python tools/build.py --tests
 python test/integration.py
+python test/stereo_check.py
 python test/reports.py
 python tools/measure.py regression
 python tools/measure.py sweep
@@ -16,7 +17,7 @@ python tools/build.py --package
 python test/package.py --gpu
 ```
 
-`build\VRUpscaleNext-0.7.1-x64.zip` is the standard portable package. Extract it before running it. The DLL for installation is under `payload`. The self-test has its own DLL. Keep the executable and library layout intact. Running the controller directly from a development folder with `dxgi.dll` next to it is intended only for testing.
+`build\VRUpscaleNext-0.7.2-x64.zip` is the standard portable package. Extract it before running it. The DLL for installation is under `payload`. The self-test has its own DLL. Keep the executable and library layout intact. Running the controller directly from a development folder with `dxgi.dll` next to it is intended only for testing.
 
 Run `python tools/build.py --shaders --tests` after HLSL, constant-layout or permutation changes. Windows supplies `d3dcompiler_47.dll`. The build compiles 70 permutations to a temporary file before replacing `src\gen\shaders.bin`. The proxy uses embedded bytecode. `--dll` builds the proxy and harness, `--app` builds the controller, and the default builds both. Use a fresh build directory after changing compiler versions or compiler flags.
 
@@ -64,18 +65,20 @@ The source distribution includes the measurement logs. The report generator vali
 ```powershell
 python tools/summary.py docs/results/upstream-timeline.csv docs/results/fork-timeline.csv docs/results/hybrid-sweep.csv --report docs/BENCHMARKS.md
 python tools/build.py --package --tests
-python tools/verify_release.py build/VRUpscaleNext-0.7.1-x64.zip --report docs/results/VERIFICATION.md
-python tools/source.py --verify-build
+python test/package.py --gpu
+python tools/source.py --draft --verify-build
 ```
 
-With the original Windows ZIP and source archive, run the verify_release.py command alone to cross-check the embedded shaders, binary hashes, captured results, guides and diagnostic examples offline. The source.py verification pass extracts into a new build folder and recompiles the standard preview. With the same toolchain and unmodified input files it requires byte-identical copies of the proxy, controller, test executable and Windows ZIP. It does not publish or install anything.
+The recorded benchmark hashes predate 0.7.2. The historical release verifier is a strict hash check and cannot certify this hardware preview against those earlier binaries. Use draft mode for the preview. The source.py verification pass extracts into a new build folder and recompiles the standard preview. With the same toolchain and unmodified input files it requires byte-identical copies of the proxy, controller, test executable and Windows ZIP. It does not publish or install anything.
 
 ## Cross-build
 
 With Python 3 and the x86_64-w64-mingw32 toolchain installed, run `sh build.sh` or `sh tools/package.sh`. The wrappers use the Python build and embedded shaders. Override `CC`, `CXX` and `WINDRES` for non-default compiler names. The existing `tools/shaders.sh` can regenerate the shader pack using Wine and a separately provided compiler DLL. Recheck the result on Windows before hardware testing.
 
+`test/stereo_check.py` builds a private OpenVR fixture and runs the standalone scene loop against the real test proxy in an isolated folder. It checks refusal with another game or VR View open, early exit, two different marker sizes, ordinary independent inputs and ambiguous full views. The scene uses Valve's [raw projection](https://github.com/ValveSoftware/openvr/wiki/IVRSystem::GetProjectionRaw), [predicted poses](https://github.com/ValveSoftware/openvr/wiki/IVRCompositor::WaitGetPoses) and [per-eye submissions](https://github.com/ValveSoftware/openvr/wiki/IVRCompositor::Submit). Only the packaged standalone executable uses the headset client.
+
 ## Integration boundaries
 
-The versioned controller mapping is `Local\VRUpscaleNext.control.v7`. Incompatible layouts are rejected. The startup path for a real compositor always begins disabled. The controller polls the registered application key, scene owner, dashboard state and projection through specific [OpenVR C interfaces](https://github.com/ValveSoftware/openvr/blob/master/headers/openvr_capi.h). Missing interfaces, a failed property query, an invalid identity or a stale heartbeat force passthrough. New or older interface revisions require slot and signature verification.
+The versioned controller mapping is `Local\VRUpscaleNext.control.v8`. Incompatible layouts are rejected. The startup path for a real compositor always begins disabled. The controller polls the registered application key, scene owner, dashboard state and projection through specific [OpenVR C interfaces](https://github.com/ValveSoftware/openvr/blob/master/headers/openvr_capi.h). Missing interfaces, a failed property query, an invalid identity or a stale heartbeat force passthrough. New or older interface revisions require slot and signature verification.
 
 The proxy works at the compositor texture boundary. A genuine compositor trace must establish that both eyes were identified before relying on automatic resolution. Ordinary overlay exclusion, stream continuity, per-eye verification and game behavior still need hardware testing. Avoid setting any `VRUPSCALE_TEST_*` or `VRUPSCALE_FORCE` variable in a normal desktop environment.

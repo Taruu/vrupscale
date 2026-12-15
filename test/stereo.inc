@@ -1,0 +1,143 @@
+// Exercise actual D3D11 state capture, not just the standalone rectangle math.
+#include "../src/stereo.h"
+
+static void CheckStereo(Gfx &g, const std::vector<Image> &images, bool shared, ID3D11Texture2D *array)
+{
+    using namespace vu;
+    printf("[stereo measurements]\n");
+    StereoLayout math;
+    math.valid=true;
+    math.viewports=1; math.rtW=math.rtH=800;
+    math.vp={0,0,800,200}; math.Identify();
+    CHECK(math.side==-1,"a quarter-height atlas tile has no implicit eye");
+    math.vp={0,0,400,800}; math.Identify(2,1,1);
+    CHECK(math.side==-1 && math.kind==kLayoutConflict,"conflicting slice and viewport stay unknown");
+    math.viewports=2; math.Identify();
+    CHECK(math.side==-1,"a draw with several viewports is ambiguous");
+    math.viewports=1; math.vp={11,0,400,800}; math.Identify();
+    CHECK(math.side==-1,"an offset crop is not a stereo layout");
+
+    HANDLE map=nullptr;
+    auto *sh=OpenTestChannel(&map);
+    CHECK(sh && sh->layout==kVuLayout,"test-only measurement channel");
+    if (!sh) { if (map) CloseHandle(map); return; }
+    VuStatus st{};
+    bool ready=WaitStatus(g,sh,st,[](const VuStatus &s,const void *) { return s.pid>0; },nullptr);
+    CHECK(ready,"initial measurements published");
+    auto original=st.current;
+    auto cfg=original;
+    cfg.enabled=1; cfg.mode=kVuModeBilinear; cfg.upscaleFactor=1.f; cfg.pixelPercent=0;
+    cfg.minWidth=cfg.minHeight=1000; cfg.minAspect=.6f; cfg.maxAspect=1.6f;
+    cfg.requireShared=shared; cfg.excludeCount=cfg.hotkeys=cfg.tint=0;
+    cfg.referenceW=cfg.referenceH=0;
+    auto apply=[&](const VuSettings &s) {
+        const auto seq=WriteSettings(sh,s);
+        return WaitStatus(g,sh,st,[](const VuStatus &q,const void *arg) {
+            return (int32_t)q.appliedSeq==*(const int32_t*)arg;
+        },&seq);
+    };
+    CHECK(apply(cfg),"Native spatial test configuration");
+    ID3D11Texture2D *src[2]{};
+    ID3D11ShaderResourceView *single[2]{}, *slices[2]{};
+    for (int i=0;i<2;++i) {
+        src[i]=MakeTexture(g,DXGI_FORMAT_R8G8B8A8_TYPELESS,{images[i]},shared?D3D11_RESOURCE_MISC_SHARED:0);
+        if (src[i]) single[i]=MakeView(g,src[i],DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,0);
+        slices[i]=MakeView(g,array,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,i);
+    }
+    const int w=192,h=208;
+    ID3D11RenderTargetView *flat=nullptr,*layers[2]{};
+    auto target=[&](UINT layers,ID3D11RenderTargetView **views) {
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width=w*2; td.Height=h*2; td.MipLevels=1; td.ArraySize=layers;
+        td.SampleDesc.Count=1; td.Format=DXGI_FORMAT_R8G8B8A8_UNORM; td.BindFlags=D3D11_BIND_RENDER_TARGET;
+        ID3D11Texture2D *tex=nullptr;
+        if (FAILED(g.dev->CreateTexture2D(&td,nullptr,&tex))) return false;
+        for (UINT i=0;i<layers;++i) {
+            D3D11_RENDER_TARGET_VIEW_DESC v{};
+            v.Format=td.Format;
+            v.ViewDimension=layers==1 ? D3D11_RTV_DIMENSION_TEXTURE2D : D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+            if (layers==2) { v.Texture2DArray.FirstArraySlice=i; v.Texture2DArray.ArraySize=1; }
+            g.dev->CreateRenderTargetView(tex,&v,views+i);
+        }
+        SafeRelease(tex);
+        return views[0] && views[layers-1];
+    };
+    ID3D11RasterizerState *scissor=nullptr;
+    D3D11_RASTERIZER_DESC rs{};
+    rs.CullMode=D3D11_CULL_NONE; rs.FillMode=D3D11_FILL_SOLID; rs.ScissorEnable=TRUE;
+    g.dev->CreateRasterizerState(&rs,&scissor);
+    bool ok=single[0] && single[1] && slices[0] && slices[1] && scissor && target(1,&flat) && target(2,layers);
+    CHECK(ok,"two separate single-slice sources, SRV and RTV slice targets");
+    auto draw=[&](LayoutKind kind,int e,ID3D11ShaderResourceView *v) {
+        const bool horizontal=kind==kViewportX || kind==kLayoutConflict, vertical=kind==kViewportY;
+        D3D11_VIEWPORT vp={(float)(horizontal?e*w:0),(float)(vertical?e*h:0),
+            (float)(horizontal?w:2*w),(float)(vertical?h:2*h),0,1};
+        D3D11_RECT rect{kind==kScissorX ? e*w : 0,kind==kScissorY ? e*h : 0,
+                        kind==kScissorX ? (e+1)*w : 2*w,kind==kScissorY ? (e+1)*h : 2*h};
+        auto *rc=g.rc;
+        auto *rtv=kind==kOutputSlice ? layers[e] : flat;
+        float cb[8]={vp.Width,vp.Height,vp.TopLeftX,vp.TopLeftY,0,0,1,1};
+        rc->UpdateSubresource(g.cb,0,nullptr,cb,0,0);
+        rc->OMSetRenderTargets(1,&rtv,nullptr);
+        rc->RSSetState(kind==kScissorX || kind==kScissorY ? scissor : nullptr);
+        rc->RSSetScissorRects(1,&rect);
+        rc->RSSetViewports(1,&vp);
+        rc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        rc->VSSetShader(g.vs,nullptr,0);
+        rc->PSSetShader(g.ps,nullptr,0);
+        rc->PSSetSamplers(0,1,&g.point);
+        rc->PSSetConstantBuffers(0,1,&g.cb);
+        rc->PSSetShaderResources(0,1,&v);
+        rc->Draw(3,0);
+        rc->Draw(3,0); // repeated draw, never the opposite eye
+        v=nullptr;
+        rc->PSSetShaderResources(0,1,&v);
+        rc->OMSetRenderTargets(0,nullptr,nullptr);
+        rc->RSSetState(nullptr);
+        Submit(g);
+    };
+    auto sample=[&](LayoutKind kind,bool mono=false,bool one=false) {
+        const DWORD t=GetTickCount();
+        do {
+            for (int e:{1,0}) {
+                if (one && e==1) continue;
+                auto *v=kind==kInputSlice?slices[e]:kind==kLayoutConflict?slices[1-e]:single[mono?0:e];
+                draw(kind,e,v);
+            }
+            Pump(g);
+            g.ctx->Flush();
+            Sleep(15);
+        } while (GetTickCount()-t<550);
+        return ReadStatus(sh,st);
+    };
+    if (ok) {
+        for (auto k:{kViewportX,kViewportY,kScissorX,kScissorY,kOutputSlice,kInputSlice}) {
+            bool good=sample(k);
+            for (auto &e:st.eyes) good=good && e.layout==(unsigned)k && e.w==1200 && e.h==1300 &&
+                                      e.outW==1200 && e.outH==1300 && e.frames>0;
+            CHECK(good,"layout %u reports two independent Native views, right drawn first (%u/%u)",
+                  (unsigned)k,st.eyes[0].layout,st.eyes[1].layout);
+        }
+        sample(kLayoutUnknown);
+        CHECK(sample(kLayoutUnknown) && !st.eyes[0].w && !st.eyes[1].w && !st.pairSamples,
+              "repeated full-viewport draws expire both old readings and paired timing");
+        CHECK(sample(kLayoutConflict) && !st.eyes[0].w && !st.eyes[1].w,"contradictory inputs never authorize a pair");
+        CHECK(sample(kViewportX,true) && !(st.eyes[0].w && st.eyes[1].w) && !st.pairSamples,
+              "one mono resource sampled on both sides is not a pair");
+        CHECK(sample(kViewportX,false,true) && st.eyes[0].w && !st.eyes[1].w,"one missing eye stays missing");
+        CHECK(sample(kViewportX) && st.eyes[0].w && st.eyes[1].w,"a second independent texture recovers stereo");
+        cfg.referenceW=cfg.referenceH=2880;
+        CHECK(apply(cfg) && sample(kViewportX) && !st.eyes[0].w && !st.eyes[1].w && !st.pairSamples,
+              "a smaller mirror cannot renew scene evidence");
+        cfg.referenceW=1200; cfg.referenceH=1300;
+        CHECK(apply(cfg) && sample(kViewportY) && st.eyes[0].w && st.eyes[1].w,"matching scene reference is measured");
+        cfg.enabled=0;
+        CHECK(apply(cfg) && !st.eyes[0].w && !st.eyes[1].w && !st.pairSamples,"disable immediately clears old stereo evidence");
+    }
+    ClearAll(g);
+    SafeRelease(flat); SafeRelease(scissor);
+    for (int i=0;i<2;++i) { SafeRelease(layers[i]); SafeRelease(slices[i]); SafeRelease(single[i]); SafeRelease(src[i]); }
+    CHECK(apply(original),"test settings restored");
+    UnmapViewOfFile(sh); CloseHandle(map);
+    Settle(g);
+}

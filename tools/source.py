@@ -36,11 +36,11 @@ def select():
         return {row.split('  ',1)[1] for row in manifest.read_text(encoding='ascii').splitlines()}
     paths=set(sp.check_output(['git','ls-tree','-r','--name-only',upstream],text=True).splitlines())
     paths.update('''
-        app/controller.cpp app/controller.h app/report.cpp shaders/debug_grid.hlsl
-        src/patch.h src/rotate.h src/settings.h src/temporal_params.h
-        test/benchmark.inc test/integration.py test/log_queue.cpp test/native_ui.cpp
+        app/controller.cpp app/controller.h app/report.cpp app/stereo_check.cpp app/check_layout.h app/check_renderer.h shaders/debug_grid.hlsl
+        src/patch.h src/stereo.h src/rotate.h src/settings.h src/temporal_params.h
+        test/benchmark.inc test/stereo.inc test/stereo_check.py test/check_scene.cpp test/check_layout.cpp test/stub/scene.cpp test/integration.py test/log_queue.cpp test/native_ui.cpp
         test/package.py test/reports.py test/hardware_trials.py
-        tools/Preflight.cmd tools/Restore.cmd tools/build.py tools/measure.py tools/review_report.py
+        third_party/openvr/openvr_capi.h tools/StereoCheck.cmd tools/Preflight.cmd tools/Restore.cmd tools/build.py tools/measure.py tools/review_report.py
         tools/selftest.cmd tools/summary.py tools/source.py tools/verify_release.py tools/hardware_trials.py
     '''.split())
     for directory,extensions in [('experimental',{'.cpp','.hpp','.hlsl','.py'}),
@@ -101,7 +101,7 @@ with zipfile.ZipFile(archive) as z:
         local=build/'toolchain/mingw64/bin'
         if local.exists(): env['PATH']=str(local)+os.pathsep+env['PATH']
         sp.run([sys.executable,'tools/build.py','--package','--tests'],cwd=folder/prefix,env=env,check=True)
-        for f in ('dxgi.dll','selftest.exe','vrupscale.exe',product+'-x64.zip'):
+        for f in ('dxgi.dll','selftest.exe','vrupscale.exe','StereoCheck.exe',product+'-x64.zip'):
             expected=(build/f).read_bytes()
             actual=(folder/prefix/'build'/f).read_bytes()
             validate(actual==expected,'Rebuilt file differs from the original '+f)

@@ -22,6 +22,7 @@ PAUSES={
     'external_edit':'An independent resolution edit was preserved.',
     'invalid_target':'SteamVR did not supply a valid target.',
     'controller_disconnected':'The controller connection was interrupted.',
+    'mirror_open':'Close SteamVR VR View before measuring the headset stream.',
     'missing_pair':'Fresh input could not be established for both eyes.',
     'asymmetric_eyes':'The original eye dimensions differ.',
     'scene_changed':'The active scene changed before the request.',
@@ -158,7 +159,7 @@ def review(path,require_stereo=False,require_trace=False,require_reduction=False
                 row=json.loads(raw)
                 if not isinstance(row,dict): raise ValueError('invalid trace record')
                 kind=row.pop('type')
-                if kind not in ('dispatch','draw','stage','source','gpu') or any(number(x) is None for x in row.values()):
+                if kind not in ('dispatch','draw','stage','source','gpu','layout') or any(number(x) is None for x in row.values()):
                     raise ValueError('unexpected trace entry')
                 counts[kind]+=1
                 if kind=='dispatch':
@@ -173,6 +174,13 @@ def review(path,require_stereo=False,require_trace=False,require_reduction=False
                             counts['local_patch']+=1
                     if not row['history'] and (row['cache'] or row['restore'] or row['search']):
                         counts['unexpected']+=1
+                elif kind=='layout':
+                    layouts=('unknown','horizontal','vertical','output slice','input slice','horizontal clip','vertical clip','conflict')
+                    index=row['kind']
+                    if type(index)!=int or not 0<=index<len(layouts) or row['eye'] not in (-1,0,1) or row['eligible'] not in (0,1):
+                        raise ValueError('invalid draw geometry')
+                    counts['layout_'+layouts[index]]+=1
+                    if not row['eligible']: counts['filtered']+=1
                 elif kind=='gpu':
                     batches.append(row['ms'])
                 elif kind=='stage' and row['new']:
@@ -183,6 +191,9 @@ def review(path,require_stereo=False,require_trace=False,require_reduction=False
                     counts['fallback']+=int(bool(row['fallback']))
         lines.append(f'\nRetained data from {points} performance rows and {counts["draw"]} draw records.')
         lines.append('The retained trace may span several modes or sessions.')
+        if counts['layout']:
+            lines.append('Draw layouts   '+', '.join(f"{key[7:]} {v}" for key,v in counts.items() if key.startswith("layout_"))+'.')
+            lines.append(f'{counts["filtered"]} outside the scene size. Layouts include repeated draws.')
         if counts['dispatch']:
             lines.append(f'GPU updates   {counts["temporal"]} temporal, {counts["spatial"]} spatial, '
                          f'{counts["repeat"]} temporal checks without an update.')

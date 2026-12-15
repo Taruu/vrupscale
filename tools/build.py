@@ -75,6 +75,10 @@ if '--dll' not in sys.argv:
         win+['-municode','-DVU_APP_VERSION="'+version+'"'],
         ['-municode','-mwindows','-lcomctl32','-lversion','-lshell32','-lole32','-luuid','-ladvapi32','-lcomdlg32',*extra],
         hdr+list(Path('app').glob('*.h')),'app/app.rc')
+    make('StereoCheck.exe',['app/stereo_check.cpp','app/core.cpp'],
+        win+['-municode','-DVU_APP_VERSION="'+version+'"'],
+        ['-municode','-lversion','-lshell32','-lole32','-luuid','-ladvapi32','-ld3d11','-ldxgi','-ld3dcompiler_47'],
+        hdr+['app/core.h','app/json.h','app/check_layout.h','app/check_renderer.h','third_party/openvr/openvr_capi.h'])
     if '--tests' in sys.argv:
         run(cc,'-O2','-Wall','-shared','test/stub/openvr_stub.c','-o','build/openvr_stub.dll')
         run(cxx,*win,'-std=c++17','test/log_queue.cpp','-static','-o',build/'log_queue.exe')
@@ -84,7 +88,8 @@ if '--dll' not in sys.argv:
             '-luuid','-ladvapi32','-lcomdlg32','-lgdiplus','-lgdi32',*extra)
 if '--package' in sys.argv:
     name='VRUpscaleNext-'+version+'-x64'
-    files={'vrupscale.exe':'build/vrupscale.exe','openvr_api.dll':'third_party/openvr/openvr_api.dll',
+    files={'StereoCheck.exe':'build/StereoCheck.exe','StereoCheck.cmd':'tools/StereoCheck.cmd',
+           'vrupscale.exe':'build/vrupscale.exe','openvr_api.dll':'third_party/openvr/openvr_api.dll',
            'payload/dxgi.dll':'build/dxgi.dll','selftest/dxgi.dll':'build/dxgi.dll','selftest/selftest.exe':'build/selftest.exe',
            'selftest/selftest.cmd':'tools/selftest.cmd','Restore.cmd':'tools/Restore.cmd','Preflight.cmd':'tools/Preflight.cmd',
            'README.md':'README.md',

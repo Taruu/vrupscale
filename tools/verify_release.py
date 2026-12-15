@@ -65,8 +65,8 @@ def archive_check(path):
             'LICENSES/Rubik-OFL.txt':'third_party/rubik/OFL.txt',
             **{f'LICENSES/{s}.txt':f'third_party/{s}/LICENSE.txt' for s in ('ffx','openvr','minhook')}}
         docs=[root/'README.md',root/'CHANGELOG.md',*(root/'docs').glob('*.md')]
-        scripts=('Preflight.cmd','Restore.cmd','selftest/selftest.cmd')
-        expected={'vrupscale.exe','payload/dxgi.dll','selftest/dxgi.dll','selftest/selftest.exe',*bundled_files,
+        scripts=('Preflight.cmd','Restore.cmd','StereoCheck.cmd','selftest/selftest.cmd')
+        expected={'vrupscale.exe','StereoCheck.exe','payload/dxgi.dll','selftest/dxgi.dll','selftest/selftest.exe',*bundled_files,
                   *scripts,*(p.relative_to(root).as_posix() for p in docs)}
         require(set(z.namelist())=={prefix+'/'+name for name in expected},'Unexpected Windows ZIP file list')
         for name,src in bundled_files.items():

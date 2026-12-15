@@ -1,10 +1,18 @@
 # VRUpscale Next
 
-Windows x64 • SteamVR • D3D11 • 0.7.1 preview
+Windows x64 • SteamVR • D3D11 • 0.7.2 preview
 
 This fork of [Zakhazerd/vrupscale at 85d758a](https://github.com/Zakhazerd/vrupscale/tree/85d758aed199e8a4f799ce47dcdc18c0f6e0aca2) reconstructs each eye before SteamVR presents it. The game must actually submit fewer pixels for render savings. All games begin in passthrough. The standard package has no updater, vendor temporal runtime, game plug-in, codec change or pose driver.
 
 **This build is ready for controlled hardware debugging.** Its automated results come from synthetic renderers and a private OpenVR stub. Headset output, streaming routes and specific games still require the [hardware checks](docs/HARDWARE.md). Review [measurements](docs/BENCHMARKS.md) and [recovery](docs/RECOVERY.md) first.
+
+**Headset results on 15 December 2026.** With VR View closed, the grid reached the PICO 4 Pro through Steam Link only. Neither route confirmed both eyes live. Keep Steam Link and PICO Connect at Native 1.00×. See the [test results and next steps](https://github.com/Taruu/vrupscale/blob/codex/vrupscale-next/docs/plans/2026-12-15-hardware-follow-up.md).
+
+## Standalone headset check
+
+Install the matching 0.7.2 proxy with SteamVR closed. Close the controller and start SteamVR through Steam Link without launching a game. Keep **VR View** and the dashboard closed. Run **StereoCheck.cmd** from this package. Look at the circular target with both eyes. The yellow frame and cyan grid should appear after 3 seconds, stay for 19 seconds, then disappear. The check exits after 25 seconds and leaves SteamVR running. Esc ends the check early.
+
+This is a Native 1.00× check. It changes no SteamVR scale or game profile. Keep automatic scaling off until both the headset observation and the measurement log agree. See the [standalone test details](docs/HARDWARE.md#standalone-stereo-check).
 
 ## First session
 

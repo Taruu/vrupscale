@@ -4,6 +4,7 @@
 #include "common.h"
 #include "temporal_params.h"
 #include "permutations.h"
+#include "stereo.h"
 
 #include <initializer_list>
 
@@ -195,7 +196,7 @@ protected:
 // GPU time of one batch of upscale work (the app's GPU figure): a disjoint query and two
 // timestamps. The temporal runs in the batch take their per-pass timestamps inside it.
 struct QuerySet {
-    uint32_t gen = 0, batchId = 0, pair = 0, eyes = 0;
+    uint32_t gen = 0, batchId = 0, pair = 0, eyes = 0, eyeEpoch = 0;
     Ref<ID3D11Query> dj, t0, t1;
     bool busy = false;
     uint32_t serial = 0;      // bumped for every batch it times (PassQueries refer to it)
@@ -311,25 +312,13 @@ struct StreamRun {
     TParams p;
 };
 
-// Identifies where a draw renders to (render target description + viewport). Used only to
-// decide whether a new texture continues an existing eye history; robust to swap-chain rotation.
-struct OutSig {
-    UINT rtW = 0, rtH = 0;
-    DXGI_FORMAT rtFmt = DXGI_FORMAT_UNKNOWN;
-    int vx = 0, vy = 0, vw = 0, vh = 0;
-    bool valid = false;
-    bool operator==(const OutSig &o) const
-    {
-        return valid && o.valid && rtW == o.rtW && rtH == o.rtH && rtFmt == o.rtFmt && vx == o.vx && vy == o.vy &&
-               vw == o.vw && vh == o.vh;
-    }
-};
+using OutSig = StereoLayout;
 
 OutSig CaptureOutSig(ID3D11DeviceContext *ctx);
 StreamLink *FindLink(TexState *ts, UINT first, UINT count);
 // Finds or creates the link (and history) for this view's slices. Returns nullptr if no link
 // could be made; a link whose stream is null means "spatial path for this slice range".
-StreamLink *ResolveStream(DevState *ds, ID3D11DeviceContext *ctx, ViewEntry *ve, LONGLONG now);
+StreamLink *ResolveStream(DevState *ds, const OutSig &sig, ViewEntry *ve, LONGLONG now);
 void ReleaseLink(StreamLink &l);
 bool StreamWantsRun(StreamLink *link, TexState *ts, LONGLONG now, LONGLONG dedupeTicks);
 void StreamTouch(StreamLink *link, TexState *ts, LONGLONG now);
@@ -442,7 +431,9 @@ void NoteGpu(float ms, const QuerySet &query);
 void PollDispatches(DevState *ds, ID3D11DeviceContext *ctx);
 void TraceSpatial(DevState *ds, ID3D11DeviceContext *ctx, ID3D11Buffer *args,
                   int eye, bool fov, bool patch, bool fx, size_t bytes);
-void NoteEye(int side, UINT w, UINT h, UINT ow, UINT oh);
+void NoteEye(const OutSig &sig, const ViewEntry *ve, const LinkGeo &geo);
+void ResetMeasurements();
+uint32_t EyeEpoch();
 void NoteRegion(int side, UINT w, UINT h, UINT pw, UINT ph);
 void ControlTick();                  // caller holds g_workLock
 void ControlNoteCommandLists();

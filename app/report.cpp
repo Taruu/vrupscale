@@ -47,7 +47,10 @@ std::string StatusText(const VuStatus &s)
     const auto &c=s.current;
 #define FIELD(k,v) o<<k<<"="<<(v)<<"\n"
     FIELD("version",s.version); FIELD("hooks",s.hooksInstalled); FIELD("commandLists",s.commandLists);
-    FIELD("upscales",s.upscalesTotal); FIELD("appliedSeq",s.appliedSeq); FIELD("eyes",s.eyePools);
+    FIELD("upscales",s.upscalesTotal); FIELD("appliedSeq",s.appliedSeq); FIELD("eyePools",s.eyePools);
+    FIELD("eyes",int(s.eyes[0].frames!=0)+int(s.eyes[1].frames!=0));
+    FIELD("referenceW",c.referenceW); FIELD("referenceH",c.referenceH);
+    FIELD("layout0",s.eyes[0].layout); FIELD("layout1",s.eyes[1].layout);
     FIELD("mixedEyes",s.mixedEyes); FIELD("enabled",c.enabled); FIELD("mode",mode(c.mode));
     FIELD("requested",mode(s.requestedMode)); FIELD("active",c.enabled?mode(c.mode):"passthrough");
     FIELD("fallback",s.fallback); FIELD("vendor",s.vendor); FIELD("device",s.device);
@@ -108,6 +111,7 @@ static bool TraceRecord(const std::string &row)
     // needs explicit review before it is eligible for export.
     static const char *schemas[]={
         "draw,tick,pair,batch,eye,w,h,format,slice,count,spatialJobs,temporalJobs,deduped,resets",
+        "layout,tick,input,w,h,format,layers,first,exposed,slot,target,rtW,rtH,rtFormat,rtLayers,rtFirst,rtCount,views,x,y,vw,vh,scissor,sx,sy,sw,sh,kind,eye,eligible",
         "gpu,pair,batch,ms",
         "dispatch,tick,pair,batch,eye,history,updated,reset,work,search,cache,restore,outer,composition,fxaa,bytes",
         "stage,pair,batch,eye,pass,new,reset,ms",
@@ -191,6 +195,8 @@ bool ExportReport(const std::wstring &path,const VuStatus &s,const Snapshot *sna
                <<"\nbypass="<<v.compare<<"\nprofileEnabled="<<v.profile.enabled
                <<"\nautomatic="<<v.profile.automatic<<"\nrequestedMode="<<v.profile.mode
                <<"\nrequestedPixelPercent="<<Number(VuPixelRatio(v.profile)*100)
+               <<"\nroute="<<(v.scene.route==StreamRoute::Pico?"pico":v.scene.route==StreamRoute::SteamLink?"vrlink":"unknown")
+               <<"\nappPercent="<<v.scene.appPercent<<"\nmirror="<<v.scene.mirror
                <<"\nrecommended="<<v.scene.w<<"x"<<v.scene.h<<"\n";
         for(int eye=0;eye<2;++eye) {
             auto &o=v.original[eye];

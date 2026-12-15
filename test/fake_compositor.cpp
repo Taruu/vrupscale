@@ -518,6 +518,7 @@ static const wchar_t *PrivateGazeMap()
 
 #include "temporal_tests.inc"
 #include "benchmark.inc"
+#include "stereo.inc"
 
 // Create an independent D3D11 device on the same adapter. A device switch must
 // invalidate both histories even though the geometry and adapter IDs are unchanged.
@@ -685,6 +686,13 @@ int main(int argc, char **argv)
                   !(bar[0] < .05f && bar[1] > .95f && bar[2] > .95f), "Tint off clears grid in eye %d", eye);
         }
     };
+    if (!strcmp(EnvStr("VRUPSCALE_TEST_ONLY"),"stereo")) {
+        CheckStereo(g,eyes,sharedOk,app);
+        SafeRelease(app);
+        Settle(g);
+        printf("RESULT: %d passed, %d failed (stereo)\n",g_pass,g_fail);
+        return g_fail?1:0;
+    }
     if (!strcmp(EnvStr("VRUPSCALE_TEST_ONLY"),"grid")) {
         ID3D11ShaderResourceView *eyeView[2] = { MakeView(g, app, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 0),
                                                  MakeView(g, app, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 1) };
@@ -1321,6 +1329,7 @@ int main(int argc, char **argv)
     CheckGrid(eyeView);
 
     DeviceSwitch(g,eyes,sharedOk);
+    CheckStereo(g,eyes,sharedOk,app);
 
     // ================= 9. lifetime: everything we allocated goes away with the app's objects
     printf("[lifetime]\n");

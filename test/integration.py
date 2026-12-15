@@ -3,9 +3,9 @@ from pathlib import Path
 import ctypes, mmap, struct, configparser, os, sys, subprocess as sp, tempfile, time, zipfile, shutil, json
 from ctypes import wintypes as wt
 
-suite_flags={'--fast','--changes','--live','--export'}
+suite_flags={'--fast','--changes','--live','--export','--routes'}
 if set(sys.argv[1:])-suite_flags-{'--deferred','--warp'} or len(suite_flags.intersection(sys.argv[1:]))>1:
-    raise SystemExit('Use [--warp] [--deferred] [--fast | --changes | --live | --export]')
+    raise SystemExit('Use [--warp] [--deferred] [--fast | --changes | --live | --export | --routes]')
 root = Path(__file__).resolve().parents[1]
 build = root/'build'
 os.chdir(build)
@@ -260,6 +260,10 @@ def live():
         with zipfile.ZipFile(temp/'report.zip') as z:
             records=z.read('frames.jsonl').splitlines()
             check(records and all(json.loads(x) for x in records) and z.testzip() is None,'readable JSONL and valid ZIP CRCs')
+            layouts=[json.loads(r) for r in records if json.loads(r)['type']=='layout']
+            check(layouts and {x['eye'] for x in layouts}=={0,1} and
+                  all(x['rtW'] and x['rtH'] and x['kind']==1 and x['eligible'] for x in layouts),
+                  'sanitized draw geometry distinguishes horizontal halves including repeated draws')
             decisions=[json.loads(r) for r in records if json.loads(r)['type']=='dispatch']
             check(any(d['updated'] and d['work'] and d['search'] and d['history'] and d['bytes'] for d in decisions),'GPU-confirmed history update, memory and dispatch counts')
             check(any(d['work'] and not d['history'] and not d['search'] for d in decisions),'spatial dispatch without temporal work')
@@ -286,7 +290,9 @@ def live():
         scene.write_text('steam.app.123')
         proc=controller(12,export='ignored.zip')
         check(until(journal.exists,6) and until(lambda:not journal.exists(),9),'ignored resolution request rolled back')
-        check(global_state()==(1,0) and status()['enabled']=='0','unsupported game stays in passthrough')
+        # Restoration is acknowledged by OpenVR, passthrough by the independent compositor tick.
+        check(global_state()==(1,0) and until(lambda:(s:=status())['enabled']=='0' and s['eyes']=='0' and
+              s['bothEyeSamples']=='0',1.5),'unsupported game stays in passthrough and clears its measurements')
         check(proc.wait(6)==0 and 'Unverified' in (temp/'msg.txt').read_text(),'measured failure reported')
         with zipfile.ZipFile(temp/'ignored.zip') as archive:
             summary=archive.read('controller.txt')
@@ -333,6 +339,37 @@ def verified_export():
         if reviewed.returncode: print(reviewed.stdout.decode(errors='replace'))
         check(reviewed.returncode==0,'independent reduction and local patch evidence in the exported ZIP')
     finally:
+        if server.poll() is None: server.terminate()
+        server.wait()
+
+def routes():
+    scene.write_text('steam.app.774')
+    global_file.write_text('1 0')
+    app('--profile','steam.app.774','--set','mode=fsr','--set','enabled=1','--set','upscaleFactor=1.30')
+    server=start_server(38)
+    proc=None
+    try:
+        time.sleep(1.3)
+        proc=controller(2,export='mirror.zip',STUB_DRIVER='pico',STUB_VALUE='100',STUB_MIRROR='1')
+        check(proc.wait(6)==0 and global_state()==(1,0) and not journal.exists(),'PICO mirror open leaves global Auto intact')
+        with zipfile.ZipFile(temp/'mirror.zip') as z:
+            snapshot=z.read('controller.txt')
+            check(b'pauseReason=mirror_open' in snapshot and b'route=pico' in snapshot,'mirror cause is actionable in the report')
+        proc=controller(9,export='wrongsize.zip',STUB_DRIVER='vrlink',STUB_VALUE='137')
+        check(until(lambda:status()['referenceW']=='1405' and status()['eyes']=='0',5),
+              'expected size uses square root of the app percentage and excludes a smaller stream')
+        check(proc.wait(14)==0 and global_state()==(1,0) and not journal.exists(),'wrong-size pair never triggers scaling')
+        with zipfile.ZipFile(temp/'wrongsize.zip') as z:
+            check(b'pauseReason=missing_pair' in z.read('controller.txt'),'excluded sizes time out safely')
+        proc=controller(7,export='matching.zip',STUB_DRIVER='vrlink',STUB_VALUE='100')
+        check(until(lambda:journal.exists() and status()['referenceW']=='923' and status()['eyes']=='2',6),
+              'Steam Link matching inputs allow verification against the lower target')
+        check(proc.wait(10)==0 and global_state()==(1,0) and not journal.exists(),'streaming test restores global Auto')
+        with zipfile.ZipFile(temp/'matching.zip') as z:
+            check(b'verified=1' in z.read('controller.txt') and b'route=vrlink' in z.read('controller.txt'),
+                  'matching Steam Link mock verifies both eyes')
+    finally:
+        if proc and proc.poll() is None: proc.terminate(); proc.wait()
         if server.poll() is None: server.terminate()
         server.wait()
 
@@ -409,8 +446,9 @@ def changes():
 if __name__=='__main__':
     print(temp,flush=True)
     settings()
-    if '--fast' not in sys.argv:
+    if '--fast' not in sys.argv and '--routes' not in sys.argv:
         if '--changes' not in sys.argv and '--export' not in sys.argv: live()
         if '--live' not in sys.argv and '--export' not in sys.argv: changes()
         if '--changes' not in sys.argv and '--live' not in sys.argv: verified_export()
 
+    if '--routes' in sys.argv or not suite_flags.intersection(sys.argv): routes()

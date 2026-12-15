@@ -15,7 +15,7 @@
 #include <vector>
 #include <utility>
 
-#define VU_VERSION_STR "0.7.1"
+#define VU_VERSION_STR "0.7.2"
 
 namespace vu {
 
@@ -79,6 +79,7 @@ struct Config {
     bool patch = false;
     int debugView = 0, pixelPercent = 0;
     float processingArea = .5f;
+    UINT referenceW = 0, referenceH = 0;
     UINT scenePid = 0, sceneTag = 0, targetW = 0, targetH = 0;
     float refreshHz = 0;
     char runtime[40]{};
