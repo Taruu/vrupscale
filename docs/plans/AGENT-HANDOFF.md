@@ -43,6 +43,10 @@ The two-pass Steam Link reproduction and the PICO no-draw control are in [the st
 - **Measurements** — [Trial templates](../../tools/hardware_trials.py) currently use 60% Fixed for FSR 1 in quick and standard trials. Patch trials use other pixel fractions. Add explicit Full Frame and Circular cases at 59.17% and 44.44%, reduced bypass and Native. Extend [trial tests](../../test/hardware_trials.py) for radius, blend, filter and repeat consistency. Can three matched runs show a whole-frame gain after the extra passes? Report measured latency separately from GPU time.
 - **Shutdown** — The [0xBE incident](2026-12-15-shutdown.md) remains unresolved. Test with VRChat closed. End the scene before SteamVR. If another stop occurs, pause hardware trials and compare the events privately. Do not infer the cause from a driver name. Keep raw dumps, traces and user settings out of Git.
 
+### PICO Connect update · 16 December, 15:55 UTC
+
+The installed 0.7.3 proxy matched the new package during the [VRChat session](2026-12-16-fsr1.md). After loading, Tint appeared briefly at dashboard transitions. A non-interactive overlay appeared twice with zero substitutions and no grid. The normal gameplay path still needs a way to process the scene before the PICO driver streams it. Do not treat the dashboard bursts as sustained FSR 1. Compare Steam Link separately at Native.
+
 ## Later questions in priority order
 
 1. **FSR 2** — Can the [D3D11 adapter](../../experimental/fsr2_adapter.cpp) match known-input controls using only estimated depth and motion, with no reliable game jitter? Check eye separation, resets, moving text, ghosting and preprocessing cost against FSR 1 and the existing Hybrid preset.
