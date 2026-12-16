@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <string>
 #include <vector>
+#include <optional>
 
 #include "../src/control_shared.h"
 
@@ -84,7 +85,8 @@ private:
 bool StatusIsLive(const VuStatus &st);
 // A recent texture binding is useful for spatial diagnostics even on a
 // separate full target. It never certifies either eye or a resolution change.
-const VuTexInfo *RecentProxy(const VuStatus &st, DWORD now);
+struct ImageSize { uint32_t w,h,outW,outH; };
+std::optional<ImageSize> RecentProxy(const VuStatus &st, DWORD now);
 const wchar_t *FormatLabel(uint32_t dxgiFormat);
 
 std::wstring Widen(const char *s);

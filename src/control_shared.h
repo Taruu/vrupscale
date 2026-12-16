@@ -8,9 +8,9 @@
 
 #include <stdint.h>
 
-#define VU_CONTROL_NAME L"Local\\VRUpscaleNext.control.v8"
+#define VU_CONTROL_NAME L"Local\\VRUpscaleNext.control.v9"
 
-enum : uint32_t { kVuMagic = 0x31505556u /* "VUP1" */, kVuLayout = 8, kVuMaxTex = 16, kVuMaxStreams = 6,
+enum : uint32_t { kVuMagic = 0x31505556u /* "VUP1" */, kVuLayout = 9, kVuMaxTex = 16, kVuMaxStreams = 6,
                   kVuMaxExclude = 16, kVuEvents = 8 };
 
 enum : int32_t { kVuModeTemporal = 0, kVuModeFsr = 1, kVuModeBilinear = 2, kVuModeHybrid = 3, kVuModeFsr2 = 4, kVuModeDlss = 5 };
@@ -104,6 +104,7 @@ typedef struct VuSettings {
     uint32_t sceneTag; // stable non-identifying key hash
     char runtime[40];   // numeric SteamVR version supplied by the controller
     uint32_t referenceW, referenceH; // expected scene content, for measurement only (0 = unknown)
+    int32_t fitStream; // preserve submitted texture extent for fixed-coordinate consumers
 } VuSettings;
 
 typedef struct VuTexInfo {

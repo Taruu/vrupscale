@@ -4,9 +4,17 @@ Record dates and times in UTC. New controller and compositor log lines use ISO 8
 
 **PICO Connect and Steam Link passed the standalone FSR 1 check on 16 December 2026.** The tester saw both grid intervals in both eyes with VR View closed. The SteamVR scene summaries recorded 2,243 presents on PICO Connect and 2,235 on the confirmed Steam Link repeat, each with zero drops or reprojections. Game proxy stereo validation remains pending on both routes. Keep games at Native 1.00×. The [earlier hardware handoff](https://github.com/Taruu/vrupscale/blob/codex/vrupscale-next/docs/plans/2026-12-15-hardware-follow-up.md) describes the proxy tests.
 
+## Checking the 0.7.4 stream fit
+
+Install the matching 0.7.4 proxy with the game, controller and SteamVR closed. Reconnect Steam Link first. Keep the dashboard and VR View closed. Test **FSR1ProxyCheck.cmd** before a game. The yellow frame should remain complete and the target should stay centered during both grid intervals. Compare the rings with Native for changes in framing. An upper-left crop that gets worse at higher factors fails this test even if Tint is visible.
+
+For a separate manual game comparison leave Automatic resolution off, select Full frame, and start with 1.00× and FXAA off. With Tint on, compare 1.30×, 1.50× and 2.00× one at a time. Stop if framing shifts or performance suffers. Compare FXAA before and after separately with Tint off. Return to 1.00× and turn Tint off after the check. The render percentage does not apply in manual mode.
+
+The working dimensions in diagnostics describe the internal FSR pass. The fitted texture retains the original allocation and padding. SteamVR may scale that surface again for streaming. These numbers cannot establish the encoded size or prove that both eyes were displayed. PICO Connect still requires a matching compositor draw.
+
 ## Full Frame FSR 1 on streamed headsets
 
-Use the extracted 0.7.3 package. Start SteamVR using the desired headset connection. Keep VRChat and the controller closed, dismiss the dashboard and close VR View. Use one launcher at a time. Esc stops the current test and leaves SteamVR running. Finish the scene before stopping SteamVR.
+Use the extracted 0.7.4 package. Start SteamVR using the desired headset connection. Keep VRChat and the controller closed, dismiss the dashboard and close VR View. Use one launcher at a time. Esc stops the current test and leaves SteamVR running. Finish the scene before stopping SteamVR.
 
 1. Run **FSR1Check.cmd** (`StereoCheck.exe --fsr`). The scene owns the left and right textures, runs EASU and submits the full recommended dimensions. This works independently of whether SteamVR draws the submitted views. The proxy stays idle. A visible result establishes a path for this cooperative scene only.
 2. With the matching proxy installed, run **FSR1ProxyCheck.cmd** (`StereoCheck.exe --proxy-fsr`). Install or update while SteamVR is closed. This time the scene submits the reduced dimensions and the proxy requests full output. Only the proxy can supply the grid. A route without matching draws should show no grid.

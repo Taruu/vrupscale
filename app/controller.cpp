@@ -167,6 +167,7 @@ void Controller::Send(VuSettings next, bool force)
 {
     if (!connected) return;
     next.scenePid=data.scene.pid;
+    next.fitStream=next.enabled && next.mode==kVuModeFsr && data.scene.route!=StreamRoute::Unknown;
     next.sceneTag=Tag(data.scene.key);
     next.refreshHz=data.scene.hz;
     next.referenceW=next.referenceH=0;
@@ -354,8 +355,12 @@ const Snapshot &Controller::Tick(bool compare)
             (!st.eyes[0].w || !st.eyes[1].w)) {
             const auto *route=scene.route==StreamRoute::Pico?L"PICO Connect":L"Steam Link";
             if (scene.mirror!=0) data.message=L"Close VR View to check the headset path. SteamVR resolution unchanged.";
-            else if (auto t=RecentProxy(st,now))
-                data.message=Fmt(L"%s • FSR 1 texture %u×%u → %u×%u. Stereo unverified.",route,t->w,t->h,t->outW,t->outH);
+            else if (auto t=RecentProxy(st,now)) {
+                if (st.current.fitStream && (t->w!=t->outW || t->h!=t->outH))
+                    data.message=Fmt(L"%s • FSR 1 %u×%u → %u×%u → fit %u×%u. Stereo unverified.",
+                        route,t->w,t->h,t->outW,t->outH,t->w,t->h);
+                else data.message=Fmt(L"%s • FSR 1 content %u×%u → %u×%u. Stereo unverified.",route,t->w,t->h,t->outW,t->outH);
+            }
             else data.message=Fmt(L"%s • No recent matching FSR 1 texture. SteamVR resolution unchanged.",route);
         }
         return data;

@@ -153,14 +153,32 @@ int main()
     sample.current.referenceW=sample.current.referenceH=1551;
     sample.texCount=1;
     sample.tex[0]={1551,1551,1,29,2016,2016,1,950};
-    check(RecentProxy(sample,1000)==sample.tex && !sample.eyes[0].w && !sample.eyes[1].w,
+    check(RecentProxy(sample,1000).has_value() && !sample.eyes[0].w && !sample.eyes[1].w,
           "recent FSR binding does not assign an eye");
     check(!RecentProxy(sample,1651),"old binding expires even if status is fresh");
     sample.texCount=2;
     sample.tex[1]={1552,1552,1,29,2018,2018,1,995};
     check(!RecentProxy(sample,1000),"mixed dimensions cannot imply an FSR binding");
     sample.tex[1].w=1344;
-    check(RecentProxy(sample,1000)==sample.tex,"ignore a smaller stream surface");
+    check(RecentProxy(sample,1000).has_value(),"ignore a smaller stream surface");
+    sample.current.referenceW=sample.current.referenceH=2880;
+    sample.current.upscaleFactor=2;
+    auto &pad=sample.tex[0];
+    pad={3068,3068,1,29,6136,6136,1,960};
+    pad.contentW=pad.contentH=2880;
+    pad.contentOutW=pad.contentOutH=5760;
+    auto match=RecentProxy(sample,1000);
+    check(match && match->w==2880 && match->h==2880 && match->outW==5760 && match->outH==5760,
+          "Steam Link uses active content inside padded textures");
+    pad.contentOutW=0;
+    check(!RecentProxy(sample,1000),"partial content metadata fails closed");
+    pad.contentOutW=5760;
+    pad.w=2800;
+    check(!RecentProxy(sample,1000),"reject content larger than allocation");
+    pad.w=3068;
+    pad.contentOutH=2880;
+    check(!RecentProxy(sample,1000),"reject incorrect content output");
+    pad.contentOutH=5760;
     sample.current.enabled=0;
     check(!RecentProxy(sample,1000),"passthrough ignores old FSR bindings");
     DestroyWindow(win);

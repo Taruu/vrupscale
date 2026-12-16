@@ -221,7 +221,7 @@ struct Runtime {
 struct Control {
     app::Channel channel;
     uint32_t seq=0, pid=0, lastTick=0, samples=0, pairTicks=0, peakPairs=0, startJobs=0, jobs=0;
-    bool enabled=false, tracing=false;
+    bool enabled=false, tracing=false, fitStream=false;
     VuSettings requested{};
     unsigned active[2]{},paired[2]{};
     int scale=-1;
@@ -245,6 +245,7 @@ struct Control {
             s.enabled=1; s.tint=grid;
             s.referenceW=s.referenceH=nativeSide;
             if (scale>=0) {
+                s.fitStream=fitStream;
                 s.upscaleFactor=kVuScaleFactor[scale+1];
                 s.temporalArea=s.sharpArea=1;
                 s.sharpness=grid?0.f:.30f;
@@ -266,7 +267,7 @@ struct Control {
         if (seq && s.appliedSeq!=seq) return GetTickCount()-sent<1500;
         if (!!s.current.enabled!=enabled ||
             (enabled && (s.current.scenePid!=GetCurrentProcessId() || s.current.sceneTag!=tag ||
-                         s.current.tint!=requested.tint || s.current.upscaleFactor!=requested.upscaleFactor ||
+                         s.current.fitStream!=requested.fitStream || s.current.tint!=requested.tint || s.current.upscaleFactor!=requested.upscaleFactor ||
                          s.current.mode!=kVuModeFsr || s.current.sharpness!=requested.sharpness ||
                          s.current.temporalArea!=requested.temporalArea))) return false;
         if (!enabled || s.tick==lastTick) return true;
@@ -278,7 +279,7 @@ struct Control {
             // A recent matching bind plus job activity is useful even for ambiguous
             // full targets. Neither the texture table nor its counts can prove stereo.
             const auto &a=requested;
-            const auto *t=app::RecentProxy(s,GetTickCount());
+            const auto t=app::RecentProxy(s,GetTickCount());
             if (ran && !a.tint && t && t->w==a.referenceW && t->h==a.referenceH &&
                 t->outW==a.targetW && t->outH==a.targetH) {
                 ++active[scale];
@@ -406,6 +407,8 @@ static int Run(Mode mode,RunLog &log)
     vr.Snapshot(log,"scene");
     const auto route=vr.Route();
     const bool link=route=="Steam Link";
+    control.fitStream=proxyFsr && (link || route=="PICO Connect");
+    if (control.fitStream) log.Line("Stream fit enabled. FSR works at the target size and returns the submitted dimensions.");
     const DWORD waiting=GetTickCount();
     constexpr DWORD startupLimit=90000;
     DWORD lastHint=0;
@@ -495,7 +498,7 @@ static int Run(Mode mode,RunLog &log)
             std::ostringstream line;
             line<<"ms="<<elapsed<<" "<<(reduced?labels[preset]:"Native")
                 <<(compare && reduced?(raw?" nearest":" FSR 1"):"")
-                <<" L/R render="<<s.w<<"x"<<s.h<<(proxyFsr?" requested proxy=":" submit=")<<w<<"x"<<h
+                <<" L/R render="<<s.w<<"x"<<s.h<<(proxyFsr?" FSR work=":" submit=")<<w<<"x"<<h
                 <<" grid="<<grid<<" RCAS="<<(reduced && !grid && !raw?.30:0.);
             log.Line(line.str());
             lastPhase=phase;

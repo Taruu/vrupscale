@@ -56,6 +56,7 @@ private:
 };
 
 struct Plan {
+    bool fitStream = false;
     UINT outW = 0, outH = 0;
     double scaleX = 1, scaleY = 1;   // output / input (the same for any part of the texture)
     int xform = kRaw;
@@ -146,6 +147,11 @@ public:
     Plan plan;
     Ref<ID3D11Texture2D> proxy;
     Ref<ID3D11UnorderedAccessView> proxyUAV;
+    // The FSR working texture is read at normalized coordinates into this
+    // original-sized surface for streams that sample in input pixels.
+    Ref<ID3D11ShaderResourceView> workSRV;
+    Ref<ID3D11Texture2D> fitted;
+    Ref<ID3D11UnorderedAccessView> fittedUAV;
     LONGLONG lastQpc = 0;     // spatial path dedupe
     uint64_t upscales = 0;
     StreamLink links[2];

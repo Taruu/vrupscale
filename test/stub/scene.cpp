@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <algorithm>
 #include <random>
+#include <string>
 #pragma push_macro("__WIN32")
 #undef __WIN32
 #pragma GCC diagnostic push
@@ -66,7 +67,8 @@ static void ObserveProxy(ID3D11DeviceContext *ctx,unsigned eye,UINT input) {
     if (!res || FAILED(res.As(&t))) return;
     D3D11_TEXTURE2D_DESC d{};
     t->GetDesc(&d);
-    if (d.Width==2016 && d.Height==2016) ++restored[input==1344][eye];
+    const UINT expected=flag("STUB_LINK")?input:2016;
+    if (d.Width==expected && d.Height==expected) ++restored[input==1344][eye];
 }
 // Use a real texture sample for the stream pass. The scene's PS only draws
 // the target and would ignore a bound SRV, hiding a broken proxy.
@@ -94,17 +96,23 @@ static bool CheckStreamPixel(ID3D11Device *dev,ID3D11DeviceContext *ctx,ID3D11Re
     return true;
 }
 static bool StreamDraw(ID3D11Device *dev,ID3D11DeviceContext *ctx) {
-    if (!crop) {
-        constexpr char shader[]=R"(
+    // Read using the original submission's pixel coordinates, even if a
+    // replacement SRV is larger. Querying the new size would mask a crop.
+    static UINT lastInput=0;
+    if (!streamShader || lastInput!=images[0][frames%3].size) {
+        lastInput=images[0][frames%3].size;
+        streamShader.Reset();
+        std::string source="#define SUBMITTED "+std::to_string(lastInput)+"\n";
+        source+=R"(
             Texture2D<float4> image : register(t0);
             float4 main(float4 pos:SV_POSITION):SV_TARGET {
-                uint w,h;
-                image.GetDimensions(w,h);
-                return image.Load(int3(pos.xy*float2(w,h)/1344.0,0));
+                return image.Load(int3(pos.xy*SUBMITTED/1344.0,0));
             })";
         ComPtr<ID3DBlob> code;
-        if (FAILED(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"main","ps_5_0",0,0,&code,nullptr)) ||
+        if (FAILED(D3DCompile(source.c_str(),source.size(),nullptr,nullptr,nullptr,"main","ps_5_0",0,0,&code,nullptr)) ||
             FAILED(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&streamShader))) return false;
+    }
+    if (!crop) {
         auto create=[&](auto &v,UINT height,DXGI_FORMAT format) {
             D3D11_TEXTURE2D_DESC d{};
             d.Width=1344; d.Height=height; d.Format=format;

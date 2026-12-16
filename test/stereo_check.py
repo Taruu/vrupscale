@@ -54,6 +54,8 @@ for name,opts in [('proxy-link',('STUB_LINK',)),('proxy-direct',('STUB_DIRECT',)
     snapshots=re.findall(r'activity=(\d+) paired=(\d+)',s)
     assert len(snapshots)==2
     if name=='proxy-link':
+        assert 'Stream fit enabled' in s
+        assert 'stream fit: FSR working' in (temp/name/'VRUpscaleNext/proxy.log').read_text()
         pixels=re.findall(r'Stream pixels grid=(\d+)/(\d+) clean=(\d+)/(\d+)',s)
         assert len(pixels)==2 and min(int(v) for row in pixels for v in row)>2,pixels
     if name=='proxy-direct':

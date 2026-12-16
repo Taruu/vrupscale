@@ -491,7 +491,10 @@ void Refresh()
     Sel(Sharp,lroundf(config.sharpness*20));
     Sel(Fx,config.patch?0:config.fxaa); Sel(Debug,config.debugView);
     Sel(Moving,Find(moving,config.localTrust)); Sel(Weight,Find(weights,config.maxWeight)); Sel(Tolerance,Find(tolerances,config.residualTol));
+    const bool fitting=game && view.scene.route!=StreamRoute::Unknown && config.mode==kVuModeFsr && VuFactor(config)>1;
     if (config.mode>3) Text(Hint,L"This SDK is unavailable in the standard package. FSR 1 will run for this session.");
+    else if (fitting && !config.automatic)
+        Text(Hint,L"SteamVR sets the input. FSR 1 works at the selected scale, then fits the original stream surface.");
     else if (!config.automatic) Text(Hint,L"SteamVR controls the render size. Turn on Automatic resolution to request a pixel percentage.");
     else {
         const auto &base=view.original[0];
@@ -499,7 +502,11 @@ void Refresh()
         const UINT w=!game?2160:base.w?base.w:(UINT)lround(view.scene.w*appRatio);
         const UINT h=!game?2160:base.h?base.h:(UINT)lround(view.scene.h*appRatio);
         const double r=sqrt(RenderRatio(config));
-        if (w && h) Text(Hint,Fmt(L"%s   %.1f%% pixels   ·   %u×%u render   →   %u×%u output",
+        if (w && h && fitting)
+            Text(Hint,Fmt(L"Plan per eye   %u×%u render   →   %u×%u FSR   →   %u×%u stream surface",
+                (unsigned)lround(w*r),(unsigned)lround(h*r),OutputAxis(w,config),OutputAxis(h,config),
+                (unsigned)lround(w*r),(unsigned)lround(h*r)));
+        else if (w && h) Text(Hint,Fmt(L"%s   %.1f%% pixels   ·   %u×%u render   →   %u×%u output",
              game?L"Plan per eye":L"Preview · 2160²",r*r*100,(unsigned)lround(w*r),(unsigned)lround(h*r),
              OutputAxis(w,config),OutputAxis(h,config)));
         else Text(Hint,L"Waiting for the original render size.");
@@ -508,8 +515,8 @@ void Refresh()
     for(int i=0;i<2;++i) {
         auto &e=s.eyes[i]; auto &o=view.original[i];
         auto size=[](uint32_t x,uint32_t y){return x?Fmt(L"%u×%u",x,y):wstring(L"N/A");};
-        dims+=Fmt(L"%s     Original %s     Input %s     Output %s\n",i?L"Right":L"Left   ",size(o.w,o.h).c_str(),
-             size(e.w,e.h).c_str(),size(e.outW,e.outH).c_str());
+        dims+=Fmt(L"%s     Original %s     Input %s     %s %s\n",i?L"Right":L"Left   ",size(o.w,o.h).c_str(),
+             size(e.w,e.h).c_str(),s.current.fitStream?L"FSR":L"Output",size(e.outW,e.outH).c_str());
     }
     Text(Dimensions,game?dims:L"Preview only. These choices do not change SteamVR or game profiles.\nOpen a game to edit its saved settings.");
     auto &e=s.eyes[0];

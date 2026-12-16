@@ -15,7 +15,7 @@
 #include <vector>
 #include <utility>
 
-#define VU_VERSION_STR "0.7.3"
+#define VU_VERSION_STR "0.7.4"
 
 namespace vu {
 
@@ -77,6 +77,7 @@ struct Config {
     bool active = true;              // [general] active: master switch, read once at load
     bool enabled = true;             // runtime toggle (Ctrl+F1)
     bool patch = false;
+    bool fitStream = false;
     int debugView = 0, pixelPercent = 0;
     float processingArea = .5f;
     UINT referenceW = 0, referenceH = 0;

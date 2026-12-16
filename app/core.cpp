@@ -717,22 +717,28 @@ void Channel::SendCommand(uint32_t cmd, uint32_t seconds)
     InterlockedIncrement((volatile LONG *)&sh_->commandSeq);
 }
 
-const VuTexInfo *RecentProxy(const VuStatus &st, DWORD now)
+std::optional<ImageSize> RecentProxy(const VuStatus &st, DWORD now)
 {
     const auto &c=st.current;
-    if (!c.enabled || c.mode!=kVuModeFsr || !c.referenceW || !c.referenceH || now-st.tick>700) return nullptr;
+    if (!c.enabled || c.mode!=kVuModeFsr || !c.referenceW || !c.referenceH || now-st.tick>700) return {};
     const auto factor=VuFactor(c);
     const auto ow=c.targetW?c.targetW:(uint32_t)lround(c.referenceW*factor);
     const auto oh=c.targetH?c.targetH:(uint32_t)lround(c.referenceH*factor);
-    const VuTexInfo *found=nullptr;
+    std::optional<ImageSize> found;
     for (unsigned i=0;i<st.texCount && i<kVuMaxTex;++i) {
         const auto &t=st.tex[i];
-        if (!t.upscaled || !t.lastSeenTick || now-t.lastSeenTick>700 || !t.w || !t.h ||
-            !t.outW || !t.outH || fabs(double(t.w)-c.referenceW)>16 || fabs(double(t.h)-c.referenceH)>16 ||
-            fabs(double(t.outW)-ow)>16 || fabs(double(t.outH)-oh)>16) continue;
-        if (found && (found->w!=t.w || found->h!=t.h || found->outW!=t.outW || found->outH!=t.outH))
-            return nullptr;
-        found=&t;
+        if (!t.upscaled || !t.lastSeenTick || now-t.lastSeenTick>700) continue;
+        // A padded allocation can hold a smaller scene. Never mix content and
+        // allocation dimensions, even during a partially published update.
+        ImageSize image{t.w,t.h,t.outW,t.outH};
+        if (t.contentW || t.contentH || t.contentOutW || t.contentOutH)
+            image={t.contentW,t.contentH,t.contentOutW,t.contentOutH};
+        auto [w,h,outW,outH]=image;
+        if (!w || !h || !outW || !outH || w>t.w || h>t.h || outW>t.outW || outH>t.outH ||
+            fabs(double(w)-c.referenceW)>16 || fabs(double(h)-c.referenceH)>16 ||
+            fabs(double(outW)-ow)>16 || fabs(double(outH)-oh)>16) continue;
+        if (found && (found->w!=w || found->h!=h || found->outW!=outW || found->outH!=outH)) return {};
+        found=image;
     }
     return found;
 }

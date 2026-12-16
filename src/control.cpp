@@ -120,6 +120,7 @@ void ConfigToSettings(const Config &c, VuSettings &s)
     s.pixelPercent = c.pixelPercent;
     s.scenePid = c.scenePid;
     s.sceneTag = c.sceneTag;
+    s.fitStream = c.fitStream;
     s.referenceW = c.referenceW;
     s.referenceH = c.referenceH;
     s.targetW = c.targetW;
@@ -169,6 +170,7 @@ void SettingsToConfig(const VuSettings &s, Config &c)
     c.pixelPercent = s.pixelPercent;
     c.scenePid = s.scenePid;
     c.sceneTag = s.sceneTag;
+    c.fitStream = s.fitStream;
     c.referenceW = s.referenceW;
     c.referenceH = s.referenceH;
     c.targetW = s.targetW;

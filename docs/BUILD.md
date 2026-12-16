@@ -17,7 +17,7 @@ python tools/build.py --package
 python test/package.py --gpu
 ```
 
-`build\VRUpscaleNext-0.7.3-x64.zip` is the standard portable package. Extract it before running it. The DLL for installation is under `payload`. The self-test has its own DLL. Keep the executable and library layout intact. Running the controller directly from a development folder with `dxgi.dll` next to it is intended only for testing.
+`build\VRUpscaleNext-0.7.4-x64.zip` is the standard portable package. Extract it before running it. The DLL for installation is under `payload`. The self-test has its own DLL. Keep the executable and library layout intact. Running the controller directly from a development folder with `dxgi.dll` next to it is intended only for testing.
 
 Run `python tools/build.py --shaders --tests` after HLSL, constant-layout or permutation changes. Windows supplies `d3dcompiler_47.dll`. The build compiles 70 permutations to a temporary file before replacing `src\gen\shaders.bin`. The proxy uses embedded bytecode. `--dll` builds the proxy and harness, `--app` builds the controller, and the default builds both. Use a fresh build directory after changing compiler versions or compiler flags.
 

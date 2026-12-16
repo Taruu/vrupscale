@@ -135,6 +135,31 @@ static void CheckStereo(Gfx &g, const std::vector<Image> &images, bool shared, I
         CHECK(apply(cfg) && !st.eyes[0].w && !st.eyes[1].w && !st.pairSamples,"disable immediately clears old stereo evidence");
     }
     ClearAll(g);
+    if (ok) {
+        cfg.enabled=cfg.fitStream=cfg.tint=1;
+        cfg.mode=kVuModeFsr; cfg.upscaleFactor=2; cfg.sharpness=.30f;
+        cfg.temporalArea=cfg.sharpArea=1; cfg.patch=cfg.gazeFollow=0;
+        for (int fx:{0,1,2}) {
+            cfg.fxaa=fx;
+            CHECK(apply(cfg) && st.current.fitStream && st.current.fxaa==fx, "stream fit enabled, FXAA %d",fx);
+            for (int i=0;i<2;++i) {
+                ID3D11ShaderResourceView *bound=nullptr;
+                Image image=CompositorSample(g,single[i],1200,1300,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,&bound);
+                UINT bw=0,bh=0;
+                if (bound) ViewSize(bound,&bw,&bh);
+                bool centered=bound && bound!=single[i] && bw==1200 && bh==1300;
+                for (int axis:{0,1}) for (int sign:{-1,1}) {
+                    auto sample=[&](int d) {return image.at(600+(axis?0:d*sign),650+(axis?d*sign:0));};
+                    const auto *edge=sample(216), *bar=sample(72);
+                    centered &= edge[0]>.9f && edge[1]>.9f && edge[2]<.1f &&
+                                bar[0]<.1f && bar[1]>.9f && bar[2]>.9f;
+                }
+                CHECK(centered,"2x stream fit: original surface and centered grid on all sides, eye %d FXAA %d",i,fx);
+                SafeRelease(bound);
+            }
+        }
+        ClearAll(g);
+    }
     SafeRelease(flat); SafeRelease(scissor);
     for (int i=0;i<2;++i) { SafeRelease(layers[i]); SafeRelease(slices[i]); SafeRelease(single[i]); SafeRelease(src[i]); }
     CHECK(apply(original),"test settings restored");

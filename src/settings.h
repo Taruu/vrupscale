@@ -47,6 +47,7 @@ inline void VuValidate(VuSettings &s)
     s.enabled = s.enabled == 1;
     if (s.logLevel<0 || s.logLevel>2) s.logLevel=1;
     s.automatic = s.automatic==1;
+    s.fitStream = s.fitStream==1 && s.mode==kVuModeFsr;
     s.patch = s.patch==1 && s.mode!=kVuModeBilinear;
     s.hotkeys = s.hotkeys==1;
     s.tint = s.tint==1;

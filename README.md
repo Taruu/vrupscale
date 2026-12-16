@@ -1,6 +1,6 @@
 # VRUpscale Next
 
-Windows x64 • SteamVR • D3D11 • 0.7.3 preview
+Windows x64 • SteamVR • D3D11 • 0.7.4 preview
 
 This fork of [Zakhazerd/vrupscale at 85d758a](https://github.com/Zakhazerd/vrupscale/tree/85d758aed199e8a4f799ce47dcdc18c0f6e0aca2) reconstructs each eye before SteamVR presents it. The game must actually submit fewer pixels for render savings. All games begin in passthrough. The standard package has no updater, vendor temporal runtime, game plug-in, codec change or pose driver.
 
@@ -10,6 +10,12 @@ This fork of [Zakhazerd/vrupscale at 85d758a](https://github.com/Zakhazerd/vrups
 
 **[Main roadmap](docs/ROADMAP.md)** — First deliver Full Frame and fixed Circular FSR 1 on Steam Link without eye tracking. Evaluate FSR 2 and DLSS Super Resolution next. Extend eye tracking last. See the [project review and questions for agents](https://github.com/Taruu/vrupscale/blob/codex/vrupscale-next/docs/plans/AGENT-HANDOFF.md).
 
+## Steam Link and PICO Connect · 0.7.4
+
+Use the controller and proxy from the same package. Close the game, VRUpscale and SteamVR before updating the proxy. The controller and proxy use a new shared memory layout.
+
+FSR 1 now fits the reconstructed frame back into the original submitted surface on these routes. This preserves the frame boundaries when a streaming pass uses the original pixel coordinates. For example, a 2880 × 2880 image in a 3068 × 3068 texture at 2× uses a 6136 × 6136 working texture. The stream receives a 3068 × 3068 texture with the image in its original position. This extra pass costs GPU time and cannot raise the encoder resolution. A driver that bypasses these draws can still deliver an unprocessed frame.
+
 ## Full Frame FSR 1 checks
 
 With SteamVR running, close VRUpscale, VRChat, VR View and the dashboard. The following 25-second tests leave SteamVR settings and profiles alone. Both use the same embedded FSR 1 shaders. Look for a yellow frame and cyan grid in **both eyes at 3–6 seconds and 12–15 seconds**. Each grid is followed by an untinted interval with RCAS at 0.30.
@@ -17,7 +23,7 @@ With SteamVR running, close VRUpscale, VRChat, VR View and the dashboard. The fo
 | Launcher | What it checks |
 |---|---|
 | **FSR1Check.cmd** | The standalone scene renders fewer pixels and reconstructs each eye before OpenVR submission. Try this first on PICO Connect and Steam Link. No new proxy installation required. This only tests the included scene. |
-| **FSR1ProxyCheck.cmd** | The scene submits smaller textures and the installed 0.7.3 compositor proxy attempts reconstruction. Use this to test the path available to games. Unlabeled draws or missing GPU pairs remain inconclusive. |
+| **FSR1ProxyCheck.cmd** | The scene submits smaller textures and the installed 0.7.4 compositor proxy attempts reconstruction. Use this to test the path available to games. Unlabeled draws or missing GPU pairs remain inconclusive. |
 
 For a more visible comparison, run **FSR1Compare.cmd**. Watch the rings and fine lines. The orange bar marks nearest-neighbor enlargement and the green bar marks FSR 1 with sharpening. The first pair uses 2× scaling (25% of Native pixels). The second uses a 4× stress test (6.25%). Native returns at 22 seconds. This standalone check leaves the proxy idle.
 
@@ -25,7 +31,7 @@ On 16 December, **FSR1Check.cmd passed inside the headset on PICO Connect and St
 
 ## Standalone headset check
 
-Install the matching 0.7.3 proxy with SteamVR closed. Close the controller and start SteamVR through Steam Link without launching a game. Keep **VR View** and the dashboard closed. Run **StereoCheck.cmd** from this package. Look at the circular target with both eyes. The yellow frame and cyan grid should appear after 3 seconds, stay for 19 seconds, then disappear. The check exits after 25 seconds and leaves SteamVR running. Esc ends the check early.
+Install the matching 0.7.4 proxy with SteamVR closed. Close the controller and start SteamVR through Steam Link without launching a game. Keep **VR View** and the dashboard closed. Run **StereoCheck.cmd** from this package. Look at the circular target with both eyes. The yellow frame and cyan grid should appear after 3 seconds, stay for 19 seconds, then disappear. The check exits after 25 seconds and leaves SteamVR running. Esc ends the check early.
 
 This is a Native 1.00× check. It changes no SteamVR scale or game profile. Keep automatic scaling off until both the headset observation and the measurement log agree. See the [standalone test details](docs/HARDWARE.md#standalone-stereo-check).
 
@@ -44,7 +50,7 @@ The controller saves settings in `%LOCALAPPDATA%\VRUpscaleNext` and a separate f
 Try both controls with no game open. The preview uses a 2160 × 2160 example per eye. It saves nothing and changes no SteamVR settings. With a game open the controls edit that game's profile. The plan shows requested sizes. The Left and Right rows show measured sizes when available.
 
 - **Real render** sets the percentage of original pixels requested through Automatic resolution. At 25% each axis is half size. With Automatic resolution off, SteamVR controls the input.
-- **Upscale level** multiplies each input axis. At 25% render on a 2160 × 2160 baseline, the input is 1080 × 1080. Choosing 1.50× gives 1620 × 1620 and 2.00× gives 2160 × 2160. Changing this level keeps a fixed render percentage.
+- **Upscale level** multiplies each input axis. At 25% render on a 2160 × 2160 baseline, the input is 1080 × 1080. Choosing 1.50× gives a 1620 × 1620 working image and 2.00× gives 2160 × 2160. On fitted streams the result returns to the 1080 × 1080 input area. Changing this level keeps a fixed render percentage.
 - **Match upscale** keeps the original behavior. The render percentage follows the factor so the planned output matches the original size. The 4× stress test remains exclusive to FSR1Compare.cmd.
 
 | Render choice | Pixel fraction | Example input for 2160 × 2160 |

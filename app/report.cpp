@@ -50,7 +50,7 @@ std::string StatusText(const VuStatus &s)
     FIELD("version",s.version); FIELD("hooks",s.hooksInstalled); FIELD("commandLists",s.commandLists);
     FIELD("upscales",s.upscalesTotal); FIELD("appliedSeq",s.appliedSeq); FIELD("eyePools",s.eyePools);
     FIELD("eyes",int(s.eyes[0].frames!=0)+int(s.eyes[1].frames!=0));
-    FIELD("referenceW",c.referenceW); FIELD("referenceH",c.referenceH);
+    FIELD("fitStream",c.fitStream); FIELD("referenceW",c.referenceW); FIELD("referenceH",c.referenceH);
     FIELD("layout0",s.eyes[0].layout); FIELD("layout1",s.eyes[1].layout);
     FIELD("mixedEyes",s.mixedEyes); FIELD("enabled",c.enabled); FIELD("mode",mode(c.mode));
     FIELD("requested",mode(s.requestedMode)); FIELD("active",c.enabled?mode(c.mode):"passthrough");

@@ -4,7 +4,11 @@ Reviewed 15–16 December 2026 against [0.7.2 at 1a23e87](https://github.com/Tar
 
 Use UTC (UTC+00:00) for all notes, reports, log timestamps and dated filenames. Convert external timestamps using the source offset and preserve original logs. Keep measured durations and monotonic ticks unchanged.
 
-## Start here · 0.7.3 on 16 December
+## Start here · 0.7.4 on 16 December UTC
+
+The Steam Link VRChat test exposed upper-left zoom and a padded texture reporting bug. The [0.7.4 software checks](2026-12-16-fsr1.md) passed for a fixed pixel range. Check headset framing with the 0.7.4 proxy using the [hardware guide](../HARDWARE.md). The fitted output has the original submitted dimensions. Higher working resolutions do not imply higher encoder resolution. The PICO bypass remains unresolved.
+
+## Earlier 0.7.3 observations
 
 The controller now stores an independent `renderPercent` in the profile. Zero preserves linked scaling. The idle GUI previews an example only. Private SteamVR tests confirmed 25% input stayed at 600 × 650 when changing output from 900 × 975 to 1200 × 1300. Hardware game verification is still pending. The previous ZIP hash in the headset report predates these GUI changes.
 
