@@ -158,6 +158,74 @@ static void CheckStereo(Gfx &g, const std::vector<Image> &images, bool shared, I
                 SafeRelease(bound);
             }
         }
+        // The game can keep a large swapchain across render-scale changes.
+        // Move the active picture to the opposite corner of the same texture.
+        // Check the final pixels, including the area the previous frame used.
+        // The large optional case replays a 1052-square VRChat viewport.
+        // Leave it out of the default check on memory-constrained headsets.
+        const bool large=EnvStr("VRUPSCALE_TEST_LARGE_PAD")[0]=='1';
+        for (int step=0;step<(large?4:3);++step) {
+            const bool replay=step==3, offset=step==1 || step==2;
+            const UINT tw=replay?2900:1200, th=replay?2900:1300;
+            const UINT cw=replay?1052:offset?480:600, ch=replay?1052:offset?520:650;
+            const UINT x=offset?tw-cw:0, y=offset?th-ch:0;
+            if (replay) {
+                ClearAll(g);
+                D3D11_TEXTURE2D_DESC desc{};
+                src[0]->GetDesc(&desc);
+                desc.Width=tw;
+                desc.Height=th;
+                SafeRelease(single[0]); SafeRelease(src[0]);
+                g.dev->CreateTexture2D(&desc,nullptr,&src[0]);
+                if (src[0]) single[0]=MakeView(g,src[0],DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,0);
+                CHECK(single[0],"large padded texture ready");
+                if (!single[0]) break;
+            }
+            cfg.fxaa=replay?0:step;
+            cfg.referenceW=cw; cfg.referenceH=ch;
+            cfg.temporalArea=cfg.sharpArea=step==2?.6f:1.f;
+            cfg.patch=0;
+            CHECK(apply(cfg),"padded input request with FXAA %d",cfg.fxaa);
+            sh->command=kVuCmdResolutionChanging;
+            MemoryBarrier();
+            InterlockedIncrement((volatile LONG *)&sh->commandSeq);
+            D3D11_BOX box{x,y,0,x+cw,y+ch,1};
+            std::vector<uint32_t> pixels(tw*th,0xff00ff00u);
+            g.ctx->UpdateSubresource(src[0],0,nullptr,pixels.data(),tw*4,0);
+            DWORD tick=GetTickCount();
+            bool found=false;
+            for (int f=0;GetTickCount()-tick<4500;++f) {
+                std::fill_n(pixels.data(),cw*ch,f%2?0xff804080u:0xff608060u);
+                g.ctx->UpdateSubresource(src[0],0,&box,pixels.data(),cw*4,0);
+                draw(kLayoutUnknown,0,single[0]);
+                Pump(g);
+                g.ctx->Flush();
+                Sleep(18);
+                if (!ReadStatus(sh,st)) continue;
+                auto *t=FindTex(st,tw,th);
+                if (t && abs((int)t->contentW-(int)cw)<=2 && abs((int)t->contentH-(int)ch)<=2 &&
+                    t->contentOutW==2*t->contentW && t->contentOutH==2*t->contentH) { found=true; break; }
+            }
+            const auto *processed=FindTex(st,tw,th);
+            CHECK(found && processed && processed->spatialTick &&
+                  processed->scratchW==processed->contentOutW+96 && processed->scratchH==processed->contentOutH+96,
+                  "compact FSR span follows %ux%u at %u,%u",cw,ch,x,y);
+            if (replay && processed)
+                printf("         padded %ux%u active %ux%u FSR %ux%u scratch %ux%u\n",
+                       tw,th,processed->contentW,processed->contentH,processed->contentOutW,processed->contentOutH,
+                       processed->scratchW,processed->scratchH);
+            Image frame=CompositorSample(g,single[0],tw,th,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+            bool centered=true;
+            const int cx=x+cw/2, cy=y+ch/2;
+            for (int axis:{0,1}) for(int sign:{-1,1}) {
+                int radius=(int)lround(cw*.18)*sign;
+                auto *edge=frame.at(cx+(axis?0:radius),cy+(axis?radius:0));
+                centered &= edge[0]>.9f && edge[1]>.9f && edge[2]<.1f;
+            }
+            auto *outside=frame.at(offset?300:tw-240,offset?325:th-260);
+            CHECK(centered && outside[0]<.01f && outside[1]>.99f && outside[2]<.01f,
+                "padded stream keeps all four grid edges and current padding, FXAA %d",cfg.fxaa);
+        }
         ClearAll(g);
     }
     SafeRelease(flat); SafeRelease(scissor);

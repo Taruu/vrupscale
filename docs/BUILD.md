@@ -9,6 +9,7 @@ Run from the repository root in PowerShell.
 ```powershell
 python tools/build.py --tests
 python test/integration.py
+python test/integration.py --request --deferred
 python test/stereo_check.py
 python test/reports.py
 python tools/measure.py regression
@@ -17,9 +18,11 @@ python tools/build.py --package
 python test/package.py --gpu
 ```
 
-`build\VRUpscaleNext-0.7.4-x64.zip` is the standard portable package. Extract it before running it. The DLL for installation is under `payload`. The self-test has its own DLL. Keep the executable and library layout intact. Running the controller directly from a development folder with `dxgi.dll` next to it is intended only for testing.
+`build\VRUpscaleNext-0.7.5-x64.zip` is the standard portable package. Extract it before running it. The DLL for installation is under `payload`. The self-test has its own DLL. Keep the executable and library layout intact. Running the controller directly from a development folder with `dxgi.dll` next to it is intended only for testing.
 
-Run `python tools/build.py --shaders --tests` after HLSL, constant-layout or permutation changes. Windows supplies `d3dcompiler_47.dll`. The build compiles 70 permutations to a temporary file before replacing `src\gen\shaders.bin`. The proxy uses embedded bytecode. `--dll` builds the proxy and harness, `--app` builds the controller, and the default builds both. Use a fresh build directory after changing compiler versions or compiler flags.
+To reproduce the padded VRChat dimensions in the private D3D11 test, set the environment variable VRUPSCALE_TEST_LARGE_PAD to 1 for the stereo self-test. It replays a 1052 × 1052 picture in a 2900 × 2900 texture and checks the physical work buffer, grid edges and padding. Use the private self-test folder, which contains a separate copy of the proxy. This option allocates large textures during detection.
+
+Run `python tools/build.py --shaders --tests` after HLSL, constant-layout or permutation changes. Windows supplies `d3dcompiler_47.dll`. The build compiles 71 permutations to a temporary file before replacing `src\gen\shaders.bin`. The proxy uses embedded bytecode. `--dll` builds the proxy and harness, `--app` builds the controller, and the default builds both. Use a fresh build directory after changing compiler versions or compiler flags.
 
 The prior upstream updater and its release UI are excluded from the build. The native entry point is `app/main.cpp`. The manual CI workflow builds locally on the runner with read-only permissions. It never publishes packages.
 

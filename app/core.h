@@ -31,6 +31,7 @@ extern std::wstring g_channelName;  // overridable (--channel)
 // settings cross the shared-memory boundary. Zero keeps legacy linked scaling.
 struct Profile : VuSettings {
     int renderPercent=0;
+    int liveRender=0; // explicit per-game SteamVR request, independent of stereo verification
 };
 Profile DefaultSettings();
 // false: file missing (defaults). *adjusted: a value was changed on loading (an upscale factor
@@ -83,9 +84,14 @@ private:
 
 // Status is live if the DLL's process exists and published recently.
 bool StatusIsLive(const VuStatus &st);
-// A recent texture binding is useful for spatial diagnostics even on a
-// separate full target. It never certifies either eye or a resolution change.
-struct ImageSize { uint32_t w,h,outW,outH; };
+// A recent spatial submission can show a matching input on a full target.
+// It never certifies either eye, GPU execution or the actual encoded resolution.
+struct ImageSize {
+    uint32_t w,h,outW,outH;
+    uint32_t surfaceW=0,surfaceH=0;
+    uint32_t scratchW=0,scratchH=0;
+};
+std::optional<ImageSize> RecentInput(const VuStatus &st, DWORD now, uint32_t expectedW=0, uint32_t expectedH=0);
 std::optional<ImageSize> RecentProxy(const VuStatus &st, DWORD now);
 const wchar_t *FormatLabel(uint32_t dxgiFormat);
 

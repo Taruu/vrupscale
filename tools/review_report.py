@@ -20,7 +20,7 @@ MEMBERS={'README.txt','status.txt','controller.txt','frames.jsonl','performance.
 PAUSES={
     'stale_compositor':'Compositor telemetry stopped.',
     'external_edit':'An independent resolution edit was preserved.',
-    'invalid_target':'SteamVR did not supply a valid target.',
+    'invalid_target':'Check the SteamVR target and the supported 20–500% global range.',
     'controller_disconnected':'The controller connection was interrupted.',
     'mirror_open':'Close SteamVR VR View before measuring the headset stream.',
     'missing_pair':'Fresh input could not be established for both eyes.',
@@ -97,7 +97,25 @@ def review(path,require_stereo=False,require_trace=False,require_reduction=False
                 if re.fullmatch(r'[1-9]\d{0,4}x[1-9]\d{0,4}',last):
                     lines.append(f'{label} last input before pause {last}.')
         if control.get('bypass')=='1': lines.append('Bypass was selected at export.')
-        if control.get('automatic')=='1' and control.get('profileEnabled')=='1':
+        live=control.get('liveRender')=='1'
+        if live and control.get('profileEnabled')=='1':
+            base=number(control.get('baseScale'))
+            applied=number(control.get('appliedScale'))
+            if base is not None and applied is not None and .2<=applied<=5 and applied<base<=10:
+                lines.append(f'Live SteamVR request changed global scale from {base*100:.1f}% to {applied*100:.1f}%.')
+                if 'matchingContent' not in control:
+                    lines.append('No matching game input was reported.')
+            else:
+                lines.append('Live SteamVR request selected. No active scale change confirmed.')
+            lines.append('This mode cannot verify reduction in both eyes.')
+        for field,label in (('estimatedInput','Estimated input'),('matchingContent','Matching picture'),
+                            ('originalSizeInput','Original-size input still visible'),('gameTexture','Game texture'),
+                            ('workingImage','Working image'),('fsrBuffer','FSR buffer')):
+            if field not in control: continue
+            dims=re.fullmatch(r'([1-9]\d{0,4})x([1-9]\d{0,4})',control[field])
+            if not dims or max(map(int,dims.groups()))>16384: raise ValueError('invalid render dimensions')
+            lines.append(f'{label} {dims.group()}.')
+        if not live and control.get('automatic')=='1' and control.get('profileEnabled')=='1':
             verified=control.get('verified')=='1'
             lines.append('Automatic reduction '+('verified by the controller.' if verified else 'unverified or native.'))
         else:

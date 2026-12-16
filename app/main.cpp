@@ -226,7 +226,7 @@ enum Id {
     Tabs=101, SceneName, State, Enable, Algorithm, Render, Scale, Auto, Area, Size, Sharp, Compare, Advanced,
     Patch, Processing, Fx, Moving, Tolerance, Weight, Debug, Tint, Show, Calibrate, Reset, Hint, Dimensions,
     Profiles, ApplyProfile, ProfileEnable, ProfileText, SteamPath, InstallBtn, RemoveBtn, RestoreBtn,
-    Diagnostics, Trace, Export, ResetHist, Result, Product, Trial, TraceStop, StartTitle, StartSteps, GoProfiles, LogLevel, OpenFolder, Label=300
+    Diagnostics, Trace, Export, ResetHist, Result, Product, Trial, TraceStop, StartTitle, StartSteps, GoProfiles, LogLevel, OpenFolder, LiveRender, LiveInfo, LiveScale, Label=300
 };
 HWND win;
 HFONT font,bold,title;
@@ -350,6 +350,7 @@ void Layout()
     if(page==1) RefreshList();
     bool intro=!page && !advanced && !view.scene.pid;
     for(int id:{StartTitle,StartSteps,GoProfiles}) ShowWindow(Item(id),intro?SW_SHOWNA:SW_HIDE);
+    for(int id:{LiveRender,LiveInfo,LiveScale}) ShowWindow(Item(id),!page && !advanced && view.scene.pid?SW_SHOWNA:SW_HIDE);
     InvalidateRect(win,nullptr,TRUE);
 }
 
@@ -398,6 +399,9 @@ void Init()
     LabelAt(4,StartTitle,L"Get started",24,449,370,23,bold);
     LabelAt(4,StartSteps,L"1. With SteamVR closed, install from Profiles.\n2. Start SteamVR and open your game.\n3. Enable its profile here and keep this window open.",24,478,630,82);
     Button(4,GoProfiles,L"Open Profiles",24,565,160);
+    Button(5,LiveRender,L"Live SteamVR request",24,446,214,true);
+    LabelAt(5,LiveScale,L"",242,451,414,45,bold);
+    LabelAt(5,LiveInfo,L"",24,501,632,108);
     Combo(3,Processing,L"Tracked work area",24,444,180,{});
     Combo(3,Fx,L"FXAA",223,444,153,{L"Off",L"Before",L"After"});
     Combo(3,Debug,L"Temporal debug",395,444,261,{L"Off",L"Accepted history",L"Rejection",L"Motion confidence"});
@@ -463,6 +467,7 @@ void Refresh()
     for(auto [id,tab]:widgets) if((tab==0 || tab==3) && id<Label && id!=Hint && id!=Dimensions)
         EnableWindow(Item(id),game || id==Advanced || id==Scale || id==Render);
     for(int id:{StartTitle,StartSteps,GoProfiles}) ShowWindow(Item(id),!game && !page && !advanced?SW_SHOWNA:SW_HIDE);
+    for(int id:{LiveRender,LiveInfo,LiveScale}) ShowWindow(Item(id),game && !page && !advanced?SW_SHOWNA:SW_HIDE);
     EnableWindow(Item(LogLevel),game);
     Sel(LogLevel,config.logLevel);
     EnableWindow(Item(Compare),game && config.enabled && view.live);
@@ -476,6 +481,7 @@ void Refresh()
     CheckDlgButton(win,Enable,config.enabled);
     CheckDlgButton(win,Compare,comparing);
     CheckDlgButton(win,Auto,config.automatic);
+    CheckDlgButton(win,LiveRender,config.liveRender);
     CheckDlgButton(win,Tint,config.tint);
     CheckDlgButton(win,Show,config.gazeShow);
     CheckDlgButton(win,Patch,config.patch);
@@ -484,7 +490,8 @@ void Refresh()
     for (int i=0;i<(int)std::size(renderPixels);++i) if (renderPixels[i]==config.renderPercent) render=i;
     SelectValue(Render,render,(int)std::size(renderPixels),Fmt(L"%d%%",config.renderPercent));
     SelectValue(Scale,VuScalePreset(VuFactor(config)),kVuScaleCount,Fmt(L"%.3f×  ·  Custom",VuFactor(config)));
-    EnableWindow(Item(Render),config.automatic);
+    const bool manage=config.automatic || config.liveRender;
+    EnableWindow(Item(Render),manage);
     Sel(Area,config.gazeFollow?2:config.temporalArea==1?0:1);
     Sel(Size,lroundf((config.gazeFollow?config.gazeArea:config.temporalArea)*20)-6);
     Sel(Processing,lroundf(config.processingArea*20)-6);
@@ -493,19 +500,20 @@ void Refresh()
     Sel(Moving,Find(moving,config.localTrust)); Sel(Weight,Find(weights,config.maxWeight)); Sel(Tolerance,Find(tolerances,config.residualTol));
     const bool fitting=game && view.scene.route!=StreamRoute::Unknown && config.mode==kVuModeFsr && VuFactor(config)>1;
     if (config.mode>3) Text(Hint,L"This SDK is unavailable in the standard package. FSR 1 will run for this session.");
-    else if (fitting && !config.automatic)
+    else if (fitting && manage && RenderRatio(config)>=.999f)
+        Text(Hint,L"100% game pixels. Raising Upscale level adds FSR work. Select 25% with 2.00× to request half the width and height.");
+    else if (fitting && !manage)
         Text(Hint,L"SteamVR sets the input. FSR 1 works at the selected scale, then fits the original stream surface.");
-    else if (!config.automatic) Text(Hint,L"SteamVR controls the render size. Turn on Automatic resolution to request a pixel percentage.");
+    else if (!manage) Text(Hint,L"SteamVR controls the input. Choose Automatic resolution or Live SteamVR request to change it.");
     else {
         const auto &base=view.original[0];
         const double appRatio=view.scene.appPercent?sqrt(view.scene.appPercent/100.):1.;
-        const UINT w=!game?2160:base.w?base.w:(UINT)lround(view.scene.w*appRatio);
-        const UINT h=!game?2160:base.h?base.h:(UINT)lround(view.scene.h*appRatio);
+        const UINT w=!game?2160:view.request.baseW?view.request.baseW:base.w?base.w:(UINT)lround(view.scene.w*appRatio);
+        const UINT h=!game?2160:view.request.baseH?view.request.baseH:base.h?base.h:(UINT)lround(view.scene.h*appRatio);
         const double r=sqrt(RenderRatio(config));
         if (w && h && fitting)
-            Text(Hint,Fmt(L"Plan per eye   %u×%u render   →   %u×%u FSR   →   %u×%u stream surface",
-                (unsigned)lround(w*r),(unsigned)lround(h*r),OutputAxis(w,config),OutputAxis(h,config),
-                (unsigned)lround(w*r),(unsigned)lround(h*r)));
+            Text(Hint,Fmt(L"Plan   %.1f%% pixels   ·   %u×%u input   →   %u×%u FSR   ·   Stream keeps its original size",
+                r*r*100,(unsigned)lround(w*r),(unsigned)lround(h*r),OutputAxis(w,config),OutputAxis(h,config)));
         else if (w && h) Text(Hint,Fmt(L"%s   %.1f%% pixels   ·   %u×%u render   →   %u×%u output",
              game?L"Plan per eye":L"Preview · 2160²",r*r*100,(unsigned)lround(w*r),(unsigned)lround(h*r),
              OutputAxis(w,config),OutputAxis(h,config)));
@@ -518,6 +526,40 @@ void Refresh()
         dims+=Fmt(L"%s     Original %s     Input %s     %s %s\n",i?L"Right":L"Left   ",size(o.w,o.h).c_str(),
              size(e.w,e.h).c_str(),s.current.fitStream?L"FSR":L"Output",size(e.outW,e.outH).c_str());
     }
+    if (game && view.input && (!s.eyes[0].w || !s.eyes[1].w)) {
+        const auto &t=*view.input;
+        dims=Fmt(L"Active picture   %u×%u     ·     Working image   %u×%u     ·     Stereo unverified\n",
+                 t.w,t.h,t.outW,t.outH);
+        dims+=t.surfaceW ? Fmt(L"Game texture   %u×%u%s",t.surfaceW,t.surfaceH,
+            t.scratchW ? Fmt(L"     ·     FSR buffer   %u×%u     ·     Fitted output",t.scratchW,t.scratchH).c_str() :
+            s.current.fitStream ? L"     ·     Output fitted to this surface" : L"") :
+            L"Game texture size varies across frames.";
+    } else if (game && view.originalInput) {
+        dims=Fmt(L"Estimated request   %u×%u     ·     Original-size input   %u×%u\nThe game may use its own render scale or only read SteamVR settings on launch.",
+            view.request.inputW,view.request.inputH,view.originalInput->w,view.originalInput->h);
+    } else if (game && view.request.applied && !s.eyes[0].w && !s.eyes[1].w) {
+        dims=Fmt(L"Estimated request   %u×%u per eye\nNo matching input observed. Game resolution unconfirmed.",
+            view.request.inputW,view.request.inputH);
+    }
+    const float scale=view.request.base ? view.request.base : view.automaticBase ? view.automaticBase : view.scene.globalScale;
+    const float requested=RequestedScale(scale,RenderRatio(config));
+    if (!scale || !view.scene.appPercent) Text(LiveScale,L"SteamVR scale unavailable");
+    else if (manage && RenderRatio(config)<.999f)
+        Text(LiveScale,Fmt(L"%s global %.1f%% → %.1f%%   ·   Game %d%%",
+             view.request.applied || view.verified ? L"Live" : L"Planned",
+             scale*100.,requested*100.,view.scene.appPercent));
+    else Text(LiveScale,Fmt(L"Global %.1f%%   ·   Game multiplier %d%%",scale*100.,view.scene.appPercent));
+    wstring info=L"Live request temporarily changes SteamVR’s global scale without waiting for eye labels. It replaces Automatic resolution for this profile. Leaving the game or closing the controller restores the previous scale.";
+    if (manage && scale && RenderRatio(config)<.999f && requested>5.f)
+        info=L"Requested global scale exceeds 500%. Select a smaller pixel share or 100% to leave the input unchanged.\n"+info;
+    else if (manage && scale && RenderRatio(config)<.999f && requested<.2f)
+        info=Fmt(L"The requested global scale is outside 20–500%%. For %.1f%% game pixels, start at %.1f%% global or higher. Choose 100%% to keep the current input.\n",
+            100.*RenderRatio(config),20./RenderRatio(config))+info;
+    else if (view.scene.route==StreamRoute::Pico)
+        info+=L"\nPICO Connect may skip the proxy. The game can render fewer pixels without FSR reaching the headset.";
+    else if (view.scene.route==StreamRoute::SteamLink)
+        info+=L"\nSteam Link keeps its stream size. A matching input cannot confirm both eyes or the encoder resolution.";
+    Text(LiveInfo,info);
     Text(Dimensions,game?dims:L"Preview only. These choices do not change SteamVR or game profiles.\nOpen a game to edit its saved settings.");
     auto &e=s.eyes[0];
     wstring diag=Fmt(L"Requested   %s       Active   %s\n%s\n%s     Driver %s\nSteamVR %s     %s     Target %s per eye\n\n",
@@ -603,7 +645,7 @@ void Command(int id,int event)
             if(n>3) { SendMessageW(Item(id),CB_SETCURSEL,config.mode,0); Text(Result,L"Experimental adapters are limited to the separate harness."); return; }
             VuPreset(config,n); if(n==2) config.patch=0; break;
         case Render:
-            if(!config.automatic || n>=(int)std::size(renderPixels)) return;
+            if((!config.automatic && !config.liveRender) || n>=(int)std::size(renderPixels)) return;
             config.renderPercent=renderPixels[n]; break;
         case Scale:
             if(n>=kVuScaleCount) return;
@@ -627,7 +669,8 @@ void Command(int id,int event)
     } else if(event==BN_CLICKED) {
         switch(id) {
         case Enable: config.enabled=Checked(id); if(!config.enabled) InterlockedExchange(&comparing,0); break;
-        case Auto: config.automatic=Checked(id); break;
+        case Auto: config.automatic=Checked(id); if(config.automatic) config.liveRender=0; break;
+        case LiveRender: config.liveRender=Checked(id); if(config.liveRender) config.automatic=0; break;
         case Patch: config.patch=Checked(id); break;
         case Tint: config.tint=Checked(id); break;
         case Show: config.gazeShow=Checked(id); break;

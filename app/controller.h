@@ -15,7 +15,7 @@ struct Scene {
     uint32_t pid=0, w=0, h=0;
     StreamRoute route=StreamRoute::Unknown;
     int appPercent=0, mirror=-1;
-    float hz=0, projection[8]{};
+    float hz=0, projection[8]{}, globalScale=0;
 };
 enum class PauseCause {
     None, Stale, ExternalEdit, InvalidTarget, Disconnected, MissingPair,
@@ -23,12 +23,21 @@ enum class PauseCause {
 };
 const char *PauseCode(PauseCause cause);
 inline float RenderRatio(const Profile &p) {
-    return p.renderPercent ? p.renderPercent*.01f : VuPixelRatio(p);
+    return p.renderPercent ? p.renderPercent/100.f : VuPixelRatio(p);
 }
 inline uint32_t OutputAxis(uint32_t original,const Profile &p) {
     return p.renderPercent ? (uint32_t)lround(original*sqrt(double(RenderRatio(p)))*VuFactor(p)) : original;
 }
+struct LiveRequest {
+    float base=0, applied=0;
+    int appPercent=0;
+    uint32_t baseW=0, baseH=0;
+    uint32_t inputW=0, inputH=0;
+};
 struct Snapshot {
+    LiveRequest request{};
+    float automaticBase=0;
+    std::optional<ImageSize> input, originalInput;
     Scene scene;
     Profile profile=DefaultSettings();
     VuStatus status{};
@@ -60,6 +69,7 @@ class Controller {
     uint64_t stamp=0;
     VuSettings sent{};
     void Send(VuSettings next, bool force=false);
+    void RequestRender(Profile profile, DWORD now);
     void Pause(PauseCause cause,const std::wstring &reason);
     bool Restore();
 public:

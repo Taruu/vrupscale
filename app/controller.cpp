@@ -40,6 +40,7 @@ void LoadProfileOrDefaults(const std::wstring &path,Profile &profile)
     if (!LoadSettings(path,profile)) {
         LoadSettings(g_settingsPath,profile);
         profile.enabled=0;
+        profile.liveRender=0; // a defaults file can never opt another game into a live request
     }
 }
 
@@ -107,7 +108,7 @@ Scene CurrentScene()
         if (!_stricmp(driver,"pico") || !_stricmp(driver,"picoxr")) out.route=StreamRoute::Pico;
         if (out.route!=StreamRoute::Unknown) break;
     }
-    if (out.route!=StreamRoute::Unknown) {
+    {
         auto cfg=(void**)vr.Interface("FnTable:IVRSettings_003");
         using ReadInt=int32_t (__stdcall*)(const char*,const char*,int*);
         using ReadBool=bool (__stdcall*)(const char*,const char*,int*);
@@ -115,6 +116,12 @@ Scene CurrentScene()
             int e=0, value=((ReadInt)cfg[6])(key,"resolutionScale",&e);
             if (!e && value>=1 && value<=1000) out.appPercent=value;
             else if (e==5) out.appPercent=100; // unset, no per-application override
+        }
+        if (cfg && cfg[7]) {
+            using ReadFloat=float (__stdcall*)(const char*,const char*,int*);
+            int e=0;
+            float scale=((ReadFloat)cfg[7])("steamvr","supersampleScale",&e);
+            if (!e && scale>=.05f && scale<=10) out.globalScale=scale;
         }
         if (cfg && cfg[5]) {
             int e=0;
@@ -171,7 +178,10 @@ void Controller::Send(VuSettings next, bool force)
     next.sceneTag=Tag(data.scene.key);
     next.refreshHz=data.scene.hz;
     next.referenceW=next.referenceH=0;
-    if (next.enabled && data.scene.route!=StreamRoute::Unknown && data.scene.appPercent) {
+    if (next.enabled && data.request.applied) {
+        next.referenceW=data.request.inputW;
+        next.referenceH=data.request.inputH;
+    } else if (next.enabled && data.scene.route!=StreamRoute::Unknown && data.scene.appPercent) {
         // The global target already includes SteamVR's global scaling. The app
         // override is an area percentage. Keep a fixed baseline after a reduction.
         const double ratio=sqrt(data.scene.appPercent/100.);
@@ -224,6 +234,10 @@ const char *PauseCode(PauseCause cause)
 void Controller::Pause(PauseCause cause,const std::wstring &reason)
 {
     data.cause=cause;
+    data.request={};
+    data.automaticBase=0;
+    data.input.reset();
+    data.originalInput.reset();
     if(data.status.current.scenePid==data.scene.pid && data.status.current.sceneTag==Tag(data.scene.key))
         memcpy(data.observed,data.status.eyes,sizeof(data.observed));
     phase=Paused;
@@ -233,6 +247,103 @@ void Controller::Pause(PauseCause cause,const std::wstring &reason)
     Send(DefaultSettings(),true);
     if (ownScale && !Restore()) data.cause=conflict?PauseCause::ExternalEdit:PauseCause::Recovery;
     AppLog(PauseCode(data.cause),Tag(data.scene.key));
+}
+
+// This explicit per-game option follows the original project's live SteamVR
+// control. It does not depend on a draw carrying an eye label, and never
+// promotes a settings acknowledgement or an unlabeled texture to verification.
+void Controller::RequestRender(Profile profile, DWORD now)
+{
+    const Scene &scene=data.scene;
+    const float ratio=RenderRatio(profile);
+    auto &request=data.request;
+    data.verified=false;
+    if (scene.mirror!=0) {
+        Pause(PauseCause::Mirror,scene.mirror==1 ? L"Close VR View to make a live render request." :
+              L"Could not check VR View. Live render request paused.");
+        return;
+    }
+    if (!scene.appPercent || !scene.globalScale || !scene.w || !scene.h || scene.w>16384 || scene.h>16384) {
+        Pause(PauseCause::InvalidTarget,L"Could not read the SteamVR render size and scale. Live request paused.");
+        return;
+    }
+    if (phase==Idle) {
+        // Let a previous restoration and any slider edits settle before
+        // capturing the baseline. Read it again immediately before writing.
+        if (now-start<1000) {
+            data.message=L"Waiting for a stable SteamVR target…";
+            return;
+        }
+        const float applied=RequestedScale(scene.globalScale,ratio);
+        if (!(applied>=.2f && applied<=5.f)) {
+            Pause(PauseCause::InvalidTarget,Fmt(
+                L"SteamVR %.1f%% × %.1f%% pixels = %.1f%%. Supported global range is 20–500%%. Resolution unchanged.",
+                scene.globalScale*100.,ratio*100.,applied*100.));
+            return;
+        }
+        const double axis=sqrt(scene.appPercent/100.);
+        LiveRequest next{};
+        next.base=scene.globalScale;
+        next.appPercent=scene.appPercent;
+        next.baseW=(uint32_t)lround(scene.w*axis);
+        next.baseH=(uint32_t)lround(scene.h*axis);
+        next.inputW=(uint32_t)lround(scene.w*axis*sqrt(ratio));
+        next.inputH=(uint32_t)lround(scene.h*axis*sqrt(ratio));
+        if (next.inputW<64 || next.inputH<64 || next.baseW>16384 || next.baseH>16384) {
+            Pause(PauseCause::InvalidTarget,L"SteamVR target outside supported dimensions. No change made.");
+            return;
+        }
+        const Scene confirmed=CurrentScene();
+        if (confirmed.pid!=scene.pid || confirmed.key!=scene.key || confirmed.route!=scene.route ||
+            confirmed.mirror!=0 || confirmed.globalScale!=scene.globalScale ||
+            confirmed.appPercent!=scene.appPercent || confirmed.w!=scene.w || confirmed.h!=scene.h) {
+            Pause(PauseCause::OwnerChanged,L"Scene or settings changed. Live request paused.");
+            return;
+        }
+        auto r=SetGlobalResolution(scene.key.c_str(),{false,ratio,false,scene.globalScale,scene.appPercent});
+        ownScale=ResolutionPending();
+        if (!r.ok) { Pause(PauseCause::ApplyFailed,r.error); return; }
+        next.applied=r.applied;
+        request=next;
+        channel.SendCommand(kVuCmdResolutionChanging);
+        start=check=now;
+        phase=Running;
+        char summary[160];
+        snprintf(summary,sizeof(summary),"live request global %.4f -> %.4f app %d%% estimated input %ux%u stereo unverified",
+                 request.base,request.applied,request.appPercent,request.inputW,request.inputH);
+        AppLog(summary,Tag(scene.key));
+    } else if (scene.appPercent!=request.appPercent || fabsf(scene.globalScale-request.applied)>.00005f) {
+        conflict=true; // returning to the original value is also a user edit
+        Pause(PauseCause::SettingsChanged,L"SteamVR scale changed. Live request stopped.");
+        return;
+    }
+    if (now-check>1000) {
+        check=now;
+        auto r=SetGlobalResolution(scene.key.c_str(),{false,ratio,true});
+        if (!r.ok) { Pause(PauseCause::SettingsChanged,r.error); return; }
+    }
+    profile.enabled=!data.compare;
+    // Keep hotkeys from independently changing the factor during a managed request.
+    profile.hotkeys=0;
+    profile.minWidth=std::min(profile.minWidth,(int)request.inputW-16);
+    profile.minHeight=std::min(profile.minHeight,(int)request.inputH-16);
+    Send(profile);
+    if (data.compare) {
+        data.input.reset();
+        data.originalInput.reset();
+        data.message=L"Bypass • SteamVR render request active. Reconstruction off.";
+    } else if (data.input) {
+        data.message=Fmt(L"SteamVR accepted %.1f%% → %.1f%%. Matching input %u×%u. Stereo unverified.",
+            100.*request.base,100.*request.applied,data.input->w,data.input->h);
+    } else if (data.originalInput) {
+        data.message=Fmt(L"Still seeing the original %u×%u size. SteamVR accepted the request. Game reduction unconfirmed.",
+            data.originalInput->w,data.originalInput->h);
+    } else {
+        data.message=Fmt(L"SteamVR accepted %.1f%% → %.1f%%. %s",100.*request.base,100.*request.applied,
+            now-start<6000 ? L"Waiting for matching input…" :
+            scene.route==StreamRoute::Pico ? L"No matching input. PICO may bypass FSR 1." :
+            L"No matching input. The game may keep its own size.");
+    }
 }
 
 const Snapshot &Controller::Tick(bool compare)
@@ -284,23 +395,35 @@ const Snapshot &Controller::Tick(bool compare)
         }
         calibrating=st.gaze.calState==kVuCalRunning;
     }
-    const bool newReference=scene.route!=StreamRoute::Unknown && !ownScale &&
-        (scene.w!=data.scene.w || scene.h!=data.scene.h || scene.appPercent!=data.scene.appPercent);
+    const bool newReference=(scene.route!=StreamRoute::Unknown || profile.liveRender) && !ownScale &&
+        (scene.w!=data.scene.w || scene.h!=data.scene.h || scene.appPercent!=data.scene.appPercent ||
+         (profile.liveRender && scene.globalScale!=data.scene.globalScale));
     const bool restart=changed || newReference || (phase==Paused && data.cause==PauseCause::Mirror && scene.mirror==0) ||
                        data.profile.enabled!=profile.enabled || data.profile.automatic!=profile.automatic ||
-                       RenderRatio(data.profile)!=RenderRatio(profile) || VuFactor(data.profile)!=VuFactor(profile);
+                       data.profile.liveRender!=profile.liveRender || RenderRatio(data.profile)!=RenderRatio(profile) ||
+                       (!profile.liveRender && VuFactor(data.profile)!=VuFactor(profile));
     connected=data.live=live;
     process=st.pid;
     data.status=st;
     data.profile=profile;
     data.compare=compare;
     data.scene=scene;
+    data.input.reset();
+    data.originalInput.reset();
+    if (!restart && live && scene.pid && scene.mirror==0 && st.appliedSeq==seq &&
+        st.current.scenePid==scene.pid && st.current.sceneTag==Tag(scene.key)) {
+        data.input=RecentInput(st,now);
+        if (!data.input && data.request.applied && now-start>=1500)
+            data.originalInput=RecentInput(st,now,data.request.baseW,data.request.baseH);
+    }
     if (changed) {
         restoreW=restoreH=0;
         compare=data.compare=false;
         AppLog(scene.key.empty()?"no eligible scene":"scene selected",Tag(scene.key));
     }
     if (restart) {
+        data.request={};
+        data.automaticBase=0;
         Send(DefaultSettings(),true);
         phase=Idle;
         stable=0;
@@ -341,8 +464,13 @@ const Snapshot &Controller::Tick(bool compare)
     const float factor=VuFactor(profile);
     const float renderRatio=RenderRatio(profile);
     bool automatic=profile.automatic && renderRatio<.999f;
-    if (automatic && conflict) {
+    const bool liveRender=profile.liveRender && !profile.automatic && renderRatio<.999f;
+    if ((automatic || liveRender) && conflict) {
         Pause(PauseCause::ExternalEdit,L"External edit preserved. Use manual resolution or restart to re-enable automatic changes.");
+        return data;
+    }
+    if (liveRender) {
+        RequestRender(profile,now);
         return data;
     }
     if (!automatic) {
@@ -355,7 +483,7 @@ const Snapshot &Controller::Tick(bool compare)
             (!st.eyes[0].w || !st.eyes[1].w)) {
             const auto *route=scene.route==StreamRoute::Pico?L"PICO Connect":L"Steam Link";
             if (scene.mirror!=0) data.message=L"Close VR View to check the headset path. SteamVR resolution unchanged.";
-            else if (auto t=RecentProxy(st,now)) {
+            else if (auto t=data.input) {
                 if (st.current.fitStream && (t->w!=t->outW || t->h!=t->outH))
                     data.message=Fmt(L"%s • FSR 1 %u×%u → %u×%u → fit %u×%u. Stereo unverified.",
                         route,t->w,t->h,t->outW,t->outH,t->w,t->h);
@@ -403,7 +531,7 @@ const Snapshot &Controller::Tick(bool compare)
             Pause(PauseCause::MissingPair,scene.route==StreamRoute::Pico ?
                   L"PICO Connect • No stereo pair. The stream may bypass the proxy. Resolution unchanged." :
                   scene.route==StreamRoute::SteamLink ?
-                  L"Steam Link • Could not label both inputs. Automatic scaling paused. Resolution unchanged." :
+                  L"Steam Link • No eye labels. Resolution unchanged. Use Live SteamVR request to set render size." :
                   L"Could not identify both eyes. Resolution unchanged.");
             return data;
         }
@@ -431,6 +559,7 @@ const Snapshot &Controller::Tick(bool compare)
         auto r=SetGlobalResolution(scene.key.c_str(),{false,renderRatio});
         ownScale=ResolutionPending();
         if (!r.ok) { Pause(PauseCause::ApplyFailed,r.error); return data; }
+        data.automaticBase=r.applied/renderRatio;
         AppLog("resolution requested",Tag(scene.key));
         channel.SendCommand(kVuCmdResolutionChanging);
         start=check=now;

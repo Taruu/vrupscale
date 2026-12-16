@@ -807,6 +807,10 @@ int main(int argc, char **argv)
         const std::string global = EnvStr("VRUPSCALE_TEST_SCALE_FILE");
         const std::string oneEye=EnvStr("VRUPSCALE_TEST_ONE_EYE");
         const std::string resizing=EnvStr("VRUPSCALE_TEST_RESIZE");
+        const bool fullTargets=EnvStr("VRUPSCALE_TEST_FULL_TARGETS")[0]=='1';
+        const bool noDraw=EnvStr("VRUPSCALE_TEST_NO_SCENE_DRAW")[0]=='1';
+        ID3D11Texture2D *separate[2]={};
+        ID3D11ShaderResourceView *individual[2]={};
         int curW=W, curH=H;
         while ((int32_t)(GetTickCount() - end) < 0) {
             float scale=1.f;
@@ -818,7 +822,17 @@ int main(int argc, char **argv)
             if (!resizing.empty() && GetFileAttributesA(resizing.c_str())!=INVALID_FILE_ATTRIBUTES) {
                 targetW+=84; targetH+=96;
             }
-            if (targetW!=curW || targetH!=curH) {
+            if (fullTargets && (!individual[0] || targetW!=curW || targetH!=curH)) {
+                curW=targetW; curH=targetH;
+                for(int e=0;e<2;++e) {
+                    SafeRelease(individual[e]); SafeRelease(separate[e]);
+                    separate[e]=MakeTexture(g,DXGI_FORMAT_R8G8B8A8_TYPELESS,
+                        {Quantize8(MakePattern(curW,curH,e,1))},sharedOk?D3D11_RESOURCE_MISC_SHARED:0);
+                    if (!separate[e]) return 2;
+                    individual[e]=MakeView(g,separate[e],DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,-1);
+                    if (!individual[e]) return 2;
+                }
+            } else if (targetW!=curW || targetH!=curH) {
                 curW=targetW; curH=targetH;
                 SafeRelease(ev[0]); SafeRelease(ev[1]); SafeRelease(app);
                 app=MakeTexture(g,DXGI_FORMAT_R8G8B8A8_TYPELESS,
@@ -844,16 +858,23 @@ int main(int argc, char **argv)
                 for (auto &p : px) p = 0xff000000u | (200u << 16) | ((128u + ((serial >> 7) & 127u)) << 8) | (128u + (serial & 127u));
                 ++serial;
                 D3D11_BOX box = { 0, 0, 0, 16, 16, 1 };
-                g.ctx->UpdateSubresource(app, D3D11CalcSubresource(0, e, 1), &box, px, 64, 0);
+                g.ctx->UpdateSubresource(fullTargets?separate[e]:app, fullTargets?0:D3D11CalcSubresource(0, e, 1), &box, px, 64, 0);
             }
-            DrawEye(g, tgt, ev[0], 0, nullptr, false);
-            if (oneEye.empty() || GetFileAttributesA(oneEye.c_str())==INVALID_FILE_ATTRIBUTES)
-                DrawEye(g, tgt, ev[1], 1, nullptr, false);
+            if (!noDraw) {
+                if (fullTargets) {
+                    for (auto *v:individual) CompositorSample(g,v,64,64,DXGI_FORMAT_R8G8B8A8_UNORM);
+                } else {
+                    DrawEye(g, tgt, ev[0], 0, nullptr, false);
+                    if (oneEye.empty() || GetFileAttributesA(oneEye.c_str())==INVALID_FILE_ATTRIBUTES)
+                        DrawEye(g, tgt, ev[1], 1, nullptr, false);
+                }
+            }
             CompositorSample(g, ovv, 64, 64, DXGI_FORMAT_R8G8B8A8_UNORM);
             g.ctx->Flush();
             Sleep(20);
         }
         ClearAll(g);
+        for(int e=0;e<2;++e) { SafeRelease(individual[e]); SafeRelease(separate[e]); }
         SafeRelease(ev[0]); SafeRelease(ev[1]); SafeRelease(ovv); SafeRelease(ov);
         tgt.Release();
         printf("served\n");

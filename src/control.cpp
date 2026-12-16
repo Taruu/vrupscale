@@ -479,8 +479,11 @@ int ControlNoteTexture(const D3D11_TEXTURE2D_DESC &td, bool upscaled, UINT outW,
                 if ((int32_t)(g_texTab[k].lastSeenTick - g_texTab[i].lastSeenTick) < 0) i = k;
         }
         g_texGen[i]++;
+        g_texTab[i] = {};
     }
     VuTexInfo &t = g_texTab[i];
+    if (!upscaled || t.outW!=outW || t.outH!=outH)
+        t.spatialTick = t.scratchW = t.scratchH = 0;
     t.w = td.Width;
     t.h = td.Height;
     t.slices = td.ArraySize;
@@ -520,6 +523,17 @@ void ControlNoteTextureUse(int token, bool eye, UINT contentW, UINT contentH, UI
     t.contentH = contentH;
     t.contentOutW = contentOutW;
     t.contentOutH = contentOutH;
+}
+
+void ControlNoteSpatial(int token, UINT scratchW, UINT scratchH)
+{
+    if (token < 0) return;
+    uint32_t i = (uint32_t)token & 0xff;
+    if (i >= kVuMaxTex || g_texGen[i] != ((uint32_t)token >> 8)) return;
+    auto &t = g_texTab[i];
+    t.scratchW = scratchW;
+    t.scratchH = scratchH;
+    t.spatialTick = GetTickCount();
 }
 
 void ControlNoteEvent(int level, const char *line)

@@ -8,9 +8,9 @@
 
 #include <stdint.h>
 
-#define VU_CONTROL_NAME L"Local\\VRUpscaleNext.control.v9"
+#define VU_CONTROL_NAME L"Local\\VRUpscaleNext.control.v10"
 
-enum : uint32_t { kVuMagic = 0x31505556u /* "VUP1" */, kVuLayout = 9, kVuMaxTex = 16, kVuMaxStreams = 6,
+enum : uint32_t { kVuMagic = 0x31505556u /* "VUP1" */, kVuLayout = 10, kVuMaxTex = 16, kVuMaxStreams = 6,
                   kVuMaxExclude = 16, kVuEvents = 8 };
 
 enum : int32_t { kVuModeTemporal = 0, kVuModeFsr = 1, kVuModeBilinear = 2, kVuModeHybrid = 3, kVuModeFsr2 = 4, kVuModeDlss = 5 };
@@ -116,6 +116,8 @@ typedef struct VuTexInfo {
     int32_t eye;                      // one of the textures an eye's frames rotate through (the game's swapchain)
     uint32_t contentW, contentH;      // the part the game renders into, when less than the texture (else 0)
     uint32_t contentOutW, contentOutH;   // ... and its upscaled size
+    uint32_t spatialTick;          // latest spatial submission, including GPU-gated repeats
+    uint32_t scratchW, scratchH;  // FSR fit scratch actually allocated (with margin), else 0
 } VuTexInfo;
 
 typedef struct VuStreamInfo {

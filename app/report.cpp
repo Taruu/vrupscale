@@ -84,7 +84,8 @@ std::string StatusText(const VuStatus &s)
     for (uint32_t i=0;i<s.texCount && i<kVuMaxTex;++i) {
         auto &t=s.tex[i];
         o<<"texture="<<t.w<<"x"<<t.h<<" x"<<t.slices<<" fmt"<<t.format<<" "<<(t.upscaled?"upscaled":"skipped")
-         <<" "<<t.outW<<"x"<<t.outH<<" eye="<<t.eye<<" content="<<t.contentW<<"x"<<t.contentH<<"->"<<t.contentOutW<<"x"<<t.contentOutH<<"\n";
+         <<" "<<t.outW<<"x"<<t.outH<<" eye="<<t.eye<<" content="<<t.contentW<<"x"<<t.contentH<<"->"<<t.contentOutW<<"x"<<t.contentOutH
+         <<" scratch="<<t.scratchW<<"x"<<t.scratchH<<" spatialTick="<<t.spatialTick<<"\n";
     }
 #undef FIELD
     return o.str();
@@ -194,12 +195,25 @@ bool ExportReport(const std::wstring &path,const VuStatus &s,const Snapshot *sna
         session<<"scene="<<SceneDescription(v.scene.state)
                <<"\ncompositor="<<v.live<<"\npaused="<<v.paused<<"\npauseReason="<<PauseCode(v.cause)<<"\nverified="<<v.verified
                <<"\nbypass="<<v.compare<<"\nprofileEnabled="<<v.profile.enabled
-               <<"\nautomatic="<<v.profile.automatic<<"\nrequestedMode="<<v.profile.mode
+               <<"\nautomatic="<<v.profile.automatic<<"\nliveRender="<<v.profile.liveRender<<"\nrequestedMode="<<v.profile.mode
                <<"\nrequestedPixelPercent="<<Number(RenderRatio(v.profile)*100)
                <<"\nrequestedUpscaleFactor="<<Number(VuFactor(v.profile))
                <<"\nroute="<<(v.scene.route==StreamRoute::Pico?"pico":v.scene.route==StreamRoute::SteamLink?"vrlink":"unknown")
                <<"\nappPercent="<<v.scene.appPercent<<"\nmirror="<<v.scene.mirror
                <<"\nrecommended="<<v.scene.w<<"x"<<v.scene.h<<"\n";
+        if (v.scene.globalScale) session<<"globalScale="<<Number(v.scene.globalScale)<<"\n";
+        if (v.request.applied) {
+            session<<"baseScale="<<Number(v.request.base)<<"\nappliedScale="<<Number(v.request.applied)
+                   <<"\nestimatedInput="<<v.request.inputW<<"x"<<v.request.inputH<<"\n";
+        }
+        if (v.originalInput)
+            session<<"originalSizeInput="<<v.originalInput->w<<"x"<<v.originalInput->h<<"\n";
+        if (v.input) {
+            session<<"matchingContent="<<v.input->w<<"x"<<v.input->h<<"\nworkingImage="
+                   <<v.input->outW<<"x"<<v.input->outH<<"\n";
+            if (v.input->scratchW) session<<"fsrBuffer="<<v.input->scratchW<<"x"<<v.input->scratchH<<"\n";
+            if (v.input->surfaceW) session<<"gameTexture="<<v.input->surfaceW<<"x"<<v.input->surfaceH<<"\n";
+        }
         for(int eye=0;eye<2;++eye) {
             auto &o=v.original[eye];
             session<<"original"<<eye<<"=";

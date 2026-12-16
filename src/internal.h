@@ -147,11 +147,14 @@ public:
     Plan plan;
     Ref<ID3D11Texture2D> proxy;
     Ref<ID3D11UnorderedAccessView> proxyUAV;
-    // The FSR working texture is read at normalized coordinates into this
-    // original-sized surface for streams that sample in input pixels.
+    // On fixed-coordinate streams the proxy stays at the original size.
+    // Allocate scratch only for the active span and its reconstruction margin.
+    Ref<ID3D11Texture2D> work;
     Ref<ID3D11ShaderResourceView> workSRV;
-    Ref<ID3D11Texture2D> fitted;
-    Ref<ID3D11UnorderedAccessView> fittedUAV;
+    Ref<ID3D11UnorderedAccessView> workUAV;
+    UINT workW = 0, workH = 0;
+    LONGLONG retryWork = 0;
+    uint32_t lastSpan[4]{};
     LONGLONG lastQpc = 0;     // spatial path dedupe
     uint64_t upscales = 0;
     StreamLink links[2];
@@ -447,6 +450,7 @@ void ControlNoteCommandLists();
 int ControlCommandLists();
 int ControlNoteTexture(const D3D11_TEXTURE2D_DESC &td, bool upscaled, UINT outW, UINT outH, const char *reason);
 void ControlTouchTexture(int token);
+void ControlNoteSpatial(int token, UINT scratchW, UINT scratchH);
 void ControlNoteTextureUse(int token, bool eye, UINT contentW, UINT contentH, UINT contentOutW, UINT contentOutH);
 // The settings file, re-read while the app writes it (see control.cpp): what was read from it last,
 // every state applied since, and a changed file merged against those.

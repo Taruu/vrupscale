@@ -10,7 +10,7 @@ struct SpatialParams {
     uint32_t outSize[2];
     uint32_t inSize[2];
     uint32_t flags;
-    uint32_t pad[3];
+    uint32_t pad[3];        // first slice, then scratch origin in virtual output pixels
     uint32_t fov[4];        // band | FOV_* | source w, h
     uint32_t content[4];    // the picture in the output: x0, y0, x1, y1
     uint32_t region[2][4];  // per dispatched slice: the area x, y, w, h

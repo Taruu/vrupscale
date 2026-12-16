@@ -107,6 +107,36 @@ int main()
     config.automatic=0;
     Refresh();
     check(!IsWindowEnabled(Item(Render)) && IsWindowEnabled(Item(Scale)),"manual resolution preserves control of output only");
+    config.liveRender=config.enabled=1;
+    config.upscaleFactor=2;
+    view.scene.route=StreamRoute::SteamLink;
+    view.scene.globalScale=.25f;
+    view.scene.appPercent=100;
+    view.request={1,.25f,100,2160,2160,1080,1080};
+    view.input=ImageSize{1080,1080,2160,2160,2900,2900,2256,2256};
+    view.status.current.fitStream=1;
+    view.message=L"SteamVR accepted 100.0% → 25.0%. Matching input 1080×1080. Stereo unverified.";
+    Refresh();
+    auto label=[](int id) { wchar_t buf[2048]{}; GetWindowTextW(Item(id),buf,2048); return std::wstring(buf); };
+    check(Checked(LiveRender) && !Checked(Auto) && IsWindowEnabled(Item(Render)) &&
+          label(Hint).find(L"1080×1080")!=wstring::npos && label(Dimensions).find(L"2900×2900")!=wstring::npos &&
+          label(LiveScale).find(L"100.0%")!=wstring::npos,"live render uses the original baseline once and shows the padded game texture");
+    Capture(L"live.png");
+    view.request={}; view.input.reset();
+    view.scene.globalScale=.2f;
+    view.scene.appPercent=90;
+    view.message=L"SteamVR 20.0% × 25.0% pixels = 5.0%. Supported global range is 20–500%. Resolution unchanged.";
+    Refresh();
+    check(label(LiveInfo).find(L"80.0%")!=wstring::npos,"live render shows minimum usable baseline");
+    Capture(L"floor.png");
+    view.scene.globalScale=.2f;
+    view.automaticBase=1;
+    config.liveRender=0; config.automatic=1; config.renderPercent=20;
+    Refresh();
+    check(RequestedScale(1,RenderRatio(config))==.2f && label(LiveScale).find(L"100.0% → 20.0%")!=wstring::npos &&
+          label(LiveInfo).find(L"outside")==wstring::npos,"automatic mode keeps its original baseline at the 20% boundary");
+    view.automaticBase=0;
+    view.scene.globalScale=0; view.scene.appPercent=0; view.scene.route=StreamRoute::Unknown;
     config=DefaultSettings();
     config.pixelPercent=50;
     Refresh();
@@ -153,11 +183,14 @@ int main()
     sample.current.referenceW=sample.current.referenceH=1551;
     sample.texCount=1;
     sample.tex[0]={1551,1551,1,29,2016,2016,1,950};
+    check(!RecentProxy(sample,1000),"a PS binding alone cannot imply spatial work");
+    sample.tex[0].spatialTick=950;
     check(RecentProxy(sample,1000).has_value() && !sample.eyes[0].w && !sample.eyes[1].w,
           "recent FSR binding does not assign an eye");
     check(!RecentProxy(sample,1651),"old binding expires even if status is fresh");
     sample.texCount=2;
     sample.tex[1]={1552,1552,1,29,2018,2018,1,995};
+    sample.tex[1].spatialTick=995;
     check(!RecentProxy(sample,1000),"mixed dimensions cannot imply an FSR binding");
     sample.tex[1].w=1344;
     check(RecentProxy(sample,1000).has_value(),"ignore a smaller stream surface");
@@ -165,11 +198,18 @@ int main()
     sample.current.upscaleFactor=2;
     auto &pad=sample.tex[0];
     pad={3068,3068,1,29,6136,6136,1,960};
+    pad.spatialTick=960;
     pad.contentW=pad.contentH=2880;
     pad.contentOutW=pad.contentOutH=5760;
     auto match=RecentProxy(sample,1000);
     check(match && match->w==2880 && match->h==2880 && match->outW==5760 && match->outH==5760,
           "Steam Link uses active content inside padded textures");
+    check(match && match->surfaceW==3068 && match->surfaceH==3068,"active input retains original surface dimensions");
+    sample.tex[1]=pad;
+    sample.tex[1].w=3100;
+    match=RecentProxy(sample,1000);
+    check(match && !match->surfaceW && !match->surfaceH,"mixed padded allocations cannot claim a single backing size");
+    sample.texCount=1;
     pad.contentOutW=0;
     check(!RecentProxy(sample,1000),"partial content metadata fails closed");
     pad.contentOutW=5760;

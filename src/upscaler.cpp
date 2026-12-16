@@ -240,8 +240,8 @@ TexState::~TexState()
     DeferRelease(fxUAV.Detach());
     DeferRelease(fxSRV.Detach());
     DeferRelease(fx.Detach());
-    DeferRelease(fittedUAV.Detach());
-    DeferRelease(fitted.Detach());
+    DeferRelease(workUAV.Detach());
+    DeferRelease(work.Detach());
     DeferRelease(workSRV.Detach());
     DeferRelease(proxyUAV.Detach());
     DeferRelease(proxy.Detach());
@@ -379,6 +379,78 @@ bool UavStoreSupported(DevState *ds, DXGI_FORMAT f)
     return ok;
 }
 
+static HRESULT MakeScratch(DevState *ds, TexState *ts, UINT w, UINT h, bool before,
+                           Ref<ID3D11Texture2D> &texture, Ref<ID3D11ShaderResourceView> &srv,
+                           Ref<ID3D11UnorderedAccessView> &uav)
+{
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = w;
+    d.Height = h;
+    d.MipLevels = 1;
+    d.ArraySize = ts->src.ArraySize;
+    d.Format = before ? DXGI_FORMAT_R16G16B16A16_FLOAT : ts->plan.proxyFmt;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    const DXGI_FORMAT view = before ? DXGI_FORMAT_R16G16B16A16_FLOAT : ts->plan.uavFmt;
+    HRESULT hr = ds->dev->CreateTexture2D(&d, nullptr, texture.Put());
+    if (SUCCEEDED(hr)) {
+        UINT32 ours = 1;
+        texture->SetPrivateData(kGuidOurs, sizeof(ours), &ours);
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.Format = view;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        sd.Texture2DArray.MipLevels = 1;
+        sd.Texture2DArray.ArraySize = d.ArraySize;
+        hr = ds->dev->CreateShaderResourceView(texture.Get(), &sd, srv.Put());
+    }
+    if (SUCCEEDED(hr)) {
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+        ud.Format = view;
+        ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+        ud.Texture2DArray.ArraySize = d.ArraySize;
+        hr = ds->dev->CreateUnorderedAccessView(texture.Get(), &ud, uav.Put());
+    }
+    return hr;
+}
+
+// Only the final proxy has a view bound to the compositor. Resizing the
+// intermediate after the content probe settles never changes that binding.
+static bool EnsureStreamWork(DevState *ds, TexState *ts, const uint32_t span[4], LONGLONG now)
+{
+    if (memcmp(span, ts->lastSpan, sizeof(ts->lastSpan))) {
+        memcpy(ts->lastSpan, span, sizeof(ts->lastSpan));
+        for (auto &gate : ts->gates) gate.outGen = -1;
+    }
+    const UINT w = span[2], h = span[3];
+    if (w == ts->workW && h == ts->workH) return true;
+    if (now < ts->retryWork) return false;
+    Ref<ID3D11Texture2D> texture;
+    Ref<ID3D11ShaderResourceView> srv;
+    Ref<ID3D11UnorderedAccessView> uav;
+    HRESULT hr = MakeScratch(ds, ts, w, h, false, texture, srv, uav);
+    if (FAILED(hr)) {
+        LOGE("stream fit: no %ux%u scratch (0x%08lx), copying native input", w, h, (unsigned long)hr);
+        ts->retryWork = now + g_qpf.QuadPart;
+        return false;
+    }
+    DeferRelease(ts->workUAV.Detach());
+    DeferRelease(ts->workSRV.Detach());
+    DeferRelease(ts->work.Detach());
+    ts->work = std::move(texture);
+    ts->workSRV = std::move(srv);
+    ts->workUAV = std::move(uav);
+    ts->workW = w;
+    ts->workH = h;
+    if (ts->fxMode == kFxaaAfter) EnsureFxaa(ds, ts, kFxaaOff);
+    if (ts->fxFailed == kFxaaAfter) ts->fxFailed = 0;
+    for (auto &gate : ts->gates) gate.outGen = -1;
+    const auto g = ContentGeo(ts);
+    LOGI("stream fit: FSR working %ux%u at %u,%u, content %ux%u -> %ux%u, submitted surface %ux%u",
+        w, h, span[0], span[1], g.cw, g.ch, g.outW, g.outH, ts->src.Width, ts->src.Height);
+    return true;
+}
+
 int EnsureFxaa(DevState *ds, TexState *ts, int mode)
 {
     if (ts->fx && ts->fxMode != mode) {   // (a recorded run that binds it holds its own references)
@@ -393,37 +465,12 @@ int EnsureFxaa(DevState *ds, TexState *ts, int mode)
     // before: the source's size and slices, in its own encoding (RGBA16F holds any of them);
     // after: the proxy's size, slices and format (FXAA reads it as the compositor would)
     const bool before = mode == kFxaaBefore;
-    D3D11_TEXTURE2D_DESC d = {};
-    d.Width = before ? ts->src.Width : ts->plan.outW;
-    d.Height = before ? ts->src.Height : ts->plan.outH;
-    d.MipLevels = 1;
-    d.ArraySize = ts->src.ArraySize;
-    d.Format = before ? DXGI_FORMAT_R16G16B16A16_FLOAT : ts->plan.proxyFmt;
-    d.SampleDesc.Count = 1;
-    d.Usage = D3D11_USAGE_DEFAULT;
-    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    const DXGI_FORMAT view = before ? DXGI_FORMAT_R16G16B16A16_FLOAT : ts->plan.uavFmt;
-    HRESULT hr = ds->dev->CreateTexture2D(&d, nullptr, ts->fx.Put());
-    if (SUCCEEDED(hr)) {
-        UINT32 ours = 1;
-        ts->fx->SetPrivateData(kGuidOurs, sizeof(ours), &ours);
-        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
-        sd.Format = view;
-        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-        sd.Texture2DArray.MipLevels = 1;
-        sd.Texture2DArray.ArraySize = d.ArraySize;
-        hr = ds->dev->CreateShaderResourceView(ts->fx.Get(), &sd, ts->fxSRV.Put());
-    }
-    if (SUCCEEDED(hr)) {
-        D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
-        ud.Format = view;
-        ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
-        ud.Texture2DArray.ArraySize = d.ArraySize;
-        hr = ds->dev->CreateUnorderedAccessView(ts->fx.Get(), &ud, ts->fxUAV.Put());
-    }
+    const UINT w = before ? ts->src.Width : ts->plan.fitStream ? ts->workW : ts->plan.outW;
+    const UINT h = before ? ts->src.Height : ts->plan.fitStream ? ts->workH : ts->plan.outH;
+    HRESULT hr = MakeScratch(ds, ts, w, h, before, ts->fx, ts->fxSRV, ts->fxUAV);
     if (FAILED(hr)) {
-        LOGE("fxaa: no %ux%u x%u %s texture for FXAA %s the upscale (0x%08lx); off for this texture", d.Width, d.Height,
-             d.ArraySize, FormatName(d.Format), before ? "before" : "after", (unsigned long)hr);
+        LOGE("fxaa: no %ux%u x%u %s texture for FXAA %s the upscale (0x%08lx); off for this texture", w, h,
+             ts->src.ArraySize, FormatName(before ? DXGI_FORMAT_R16G16B16A16_FLOAT : ts->plan.proxyFmt), before ? "before" : "after", (unsigned long)hr);
         ts->fxUAV.Reset();
         ts->fxSRV.Reset();
         ts->fx.Reset();
@@ -805,8 +852,8 @@ Ref<TexState> GetOrCreateTexState(DevState *ds, ID3D11Texture2D *tex, const D3D1
     }
 
     D3D11_TEXTURE2D_DESC pd = {};
-    pd.Width = plan.outW;
-    pd.Height = plan.outH;
+    pd.Width = plan.fitStream ? td.Width : plan.outW;
+    pd.Height = plan.fitStream ? td.Height : plan.outH;
     pd.MipLevels = 1;
     pd.ArraySize = td.ArraySize;
     pd.Format = plan.proxyFmt;
@@ -824,30 +871,11 @@ Ref<TexState> GetOrCreateTexState(DevState *ds, ID3D11Texture2D *tex, const D3D1
         ud.Texture2DArray.FirstArraySlice = 0;
         ud.Texture2DArray.ArraySize = td.ArraySize;
         hr = ds->dev->CreateUnorderedAccessView(fresh->proxy.Get(), &ud, fresh->proxyUAV.Put());
-        if (SUCCEEDED(hr) && plan.fitStream) {
-            // Read the stored encoding directly, as for FXAA after reconstruction.
-            D3D11_SHADER_RESOURCE_VIEW_DESC rd{};
-            rd.Format = plan.uavFmt;
-            rd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-            rd.Texture2DArray.MipLevels = 1;
-            rd.Texture2DArray.ArraySize = td.ArraySize;
-            hr = ds->dev->CreateShaderResourceView(fresh->proxy.Get(), &rd, fresh->workSRV.Put());
-            pd.Width = td.Width;
-            pd.Height = td.Height;
-            if (SUCCEEDED(hr)) hr = ds->dev->CreateTexture2D(&pd, nullptr, fresh->fitted.Put());
-            if (SUCCEEDED(hr)) {
-                fresh->fitted->SetPrivateData(kGuidOurs, sizeof(ours), &ours);
-                hr = ds->dev->CreateUnorderedAccessView(fresh->fitted.Get(), &ud, fresh->fittedUAV.Put());
-            }
-        }
     }
     if (FAILED(hr)) {
         LOGE("proxy %ux%u x%u %s allocation failed (0x%08lx)", plan.outW, plan.outH, td.ArraySize,
              FormatName(plan.proxyFmt), (unsigned long)hr);
         fresh->failed = true;
-        fresh->fittedUAV.Reset();
-        fresh->fitted.Reset();
-        fresh->workSRV.Reset();
         fresh->proxy.Reset();
         fresh->proxyUAV.Reset();
         *why = "proxy allocation failed";
@@ -855,7 +883,7 @@ Ref<TexState> GetOrCreateTexState(DevState *ds, ID3D11Texture2D *tex, const D3D1
     tex->SetPrivateDataInterface(kGuidTexState, static_cast<IUnknown *>(fresh.Get()));
     if (fresh->failed) return Ref<TexState>();
     LOGI("upscale: source %ux%u x%u %s -> proxy %ux%u %s, input %s", td.Width, td.Height, td.ArraySize,
-         FormatName(td.Format), plan.outW, plan.outH, FormatName(plan.proxyFmt), XformName(plan.xform));
+         FormatName(td.Format), pd.Width, pd.Height, FormatName(plan.proxyFmt), XformName(plan.xform));
     return fresh;
 }
 
@@ -932,7 +960,7 @@ ViewEntry *Classify(CtxState *cs, DevState *ds, ID3D11ShaderResourceView *v)
                 pdsc.Texture2DArray.MostDetailedMip = 0;
                 pdsc.Texture2DArray.MipLevels = 1;
             }
-            hr = ds->dev->CreateShaderResourceView(plan.fitStream ? ts->fitted.Get() : ts->proxy.Get(), &pdsc, ve->proxySRV.Put());
+            hr = ds->dev->CreateShaderResourceView(ts->proxy.Get(), &pdsc, ve->proxySRV.Put());
             if (FAILED(hr)) {
                 LOGE("could not create the proxy view (%s, 0x%08lx)", FormatName(pdsc.Format), (unsigned long)hr);
                 why = "proxy view creation failed";
@@ -1084,6 +1112,26 @@ void SpatialUpscale(ID3D11DeviceContext *ctx, DevState *ds, const SJob &job, LON
     // the game's picture and a band around it (all of the proxy when it fills the texture)
     uint32_t span[4];
     SpatialSpan(ts, now, span);
+    const bool fitStream = ts->plan.fitStream;
+    ID3D11UnorderedAccessView *workOutput = ts->proxyUAV.Get();
+    if (fitStream) {
+        if (!EnsureStreamWork(ds, ts, span, now)) {
+            // The final surface was already substituted. Copy this frame
+            // through the fit shader even if scratch allocation failed.
+            Params copy{};
+            copy.outSize[0] = copy.span[2] = w;
+            copy.outSize[1] = copy.span[3] = h;
+            copy.pad[0] = first;
+            copy.con1[0] = ts->plan.xform == kSrgb;
+            SetCSConstants(ctx, ds->cb.Get());
+            if (!WriteParams(ctx, ds, copy)) return;
+            SetCS(ctx, ds->cs[SH_FSR_FIT].Get());
+            BindCS(ctx, {ve->srcRead.Get(), ve->srcRead.Get()}, {ts->proxyUAV.Get()});
+            ctx->Dispatch((w+15)/16, (h+15)/16, count);
+            return;
+        }
+        workOutput = ts->workUAV.Get();
+    }
     // Entry 2 of the content gate covers both OUTER and stream fit. Both
     // shaders clip to their own spans, including on deferred contexts.
     const UINT gx = (std::max(span[2],ts->plan.fitStream ? w : 0u) + 15) / 16;
@@ -1114,10 +1162,11 @@ void SpatialUpscale(ID3D11DeviceContext *ctx, DevState *ds, const SJob &job, LON
     // texture FXAA then reads to write the proxy
     const int fx = EnsureFxaa(ds, ts, g_cfg.fxaa);
     ID3D11ShaderResourceView *srcIn = fx == kFxaaBefore ? ts->fxSRV.Get() : ve->srcRead.Get();
-    ID3D11UnorderedAccessView *outUAV = fx == kFxaaAfter ? ts->fxUAV.Get() : ts->proxyUAV.Get();
+    ID3D11UnorderedAccessView *outUAV = fx == kFxaaAfter ? ts->fxUAV.Get() : workOutput;
     const UINT fxW = fx == kFxaaBefore ? w : span[2], fxH = fx == kFxaaBefore ? h : span[3];
     const UINT fgx = fx ? (fxW + 7) / 8 : 0, fgy = fx ? (fxH + 7) / 8 : 0;
     auto Common = [&](Params &q) {
+        if (fitStream) { q.pad[1] = span[0]; q.pad[2] = span[1]; }
         q.fov[0] = area.band;
         q.fov[1] = fov ? FOV_ON | ((g_cfg.bilinearEdges || g_cfg.patch) ? FOV_BILINEAR : 0u) | (sharpOut ? FOV_SHARP : 0u) : 0u;
         q.fov[2] = w; q.fov[3] = h;
@@ -1200,24 +1249,31 @@ void SpatialUpscale(ID3D11DeviceContext *ctx, DevState *ds, const SJob &job, LON
         }
     }
     // FXAA after the upscale, over what the passes wrote (the proxy's encoding: raw, or float)
-    if (fx == kFxaaAfter) Fxaa(ts->fxSRV.Get(), ts->proxyUAV.Get(), x == kFloat ? 2 : 0, span[0], span[1]);
+    if (fx == kFxaaAfter) Fxaa(ts->fxSRV.Get(), workOutput, x == kFloat ? 2 : 0,
+                               fitStream ? 0 : span[0], fitStream ? 0 : span[1]);
 
     if (ts->plan.fitStream) {
         // Preserve the allocation and the relative offset of the image within
         // it. Tint, RCAS and either FXAA placement have already been applied.
         Params fit{};
-        fit.inSize[0]=ow; fit.inSize[1]=oh;
+        fit.inSize[0]=ts->workW; fit.inSize[1]=ts->workH;
+        fit.con0[0]=ow; fit.con0[1]=oh;
+        fit.con0[2]=span[0]; fit.con0[3]=span[1];
+        fit.con1[0]=x==kSrgb;
         fit.outSize[0]=fit.span[2]=w; fit.outSize[1]=fit.span[3]=h;
         fit.pad[0]=first;
         if (!WriteParams(ctx,ds,fit)) return;
-        SetCS(ctx,ds->cs[SH_FSR_BILIN_X0].Get());
-        BindCS(ctx,{ts->workSRV.Get(),ts->workSRV.Get()},{ts->fittedUAV.Get()});
+        SetCS(ctx,ds->cs[SH_FSR_FIT].Get());
+        BindCS(ctx,{ts->workSRV.Get(),ve->srcRead.Get()},{ts->proxyUAV.Get()});
         Run(24);
-        if (!ts->upscales) LOGI("stream fit: FSR working %ux%u -> submitted surface %ux%u, FXAA=%d",ow,oh,w,h,fx);
     }
 
+    // A view bind alone is insufficient. Report the work extent only after
+    // issuing the spatial passes, including the final stream fit when present.
+    ControlNoteSpatial(ve->ctlToken, ts->workW, ts->workH);
     if (Tracing()) TraceSpatial(ds,ctx,gateArgs,count==2 ? 2 : job.side,fov,g_cfg.patch,fx!=0,
-                               (size_t)ow*oh*slices*(x==kFloat ? 8u : 4u));
+                               (fitStream ? (size_t)ts->workW*ts->workH + (size_t)w*h : (size_t)ow*oh) *
+                               slices*(x==kFloat ? 8u : 4u));
     if (ts->upscales == 0)
         LOGI("upscale: first spatial dispatch %ux%u slices %u..%u -> %ux%u (%s%s%s%s%s), writing %ux%u at %u,%u", w, h, first,
              first + count - 1, ow, oh, fsr ? "EASU" : "bilinear", rcas ? "+RCAS" : "", fov ? ", in the area only" : "",

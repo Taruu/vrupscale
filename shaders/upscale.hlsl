@@ -11,6 +11,8 @@
 //                     (in its own encoding) the passes above read instead; after it, what they
 //                     wrote (into a copy of the proxy) -> the proxy (XFORM: the proxy's encoding)
 //
+//   PASS 6  FIT       compact FSR work -> original stream allocation, preserving padding
+//
 // The area (as in temporal.hlsl): with FOV_ON, EASU and RCAS cover only an area of each eye's
 // picture (Region[z], centred or around the gaze), blending into OUTER's cheap upscale across a
 // band inside the area's edge; OUTER does the rest. Both are dispatched over their own extent.
@@ -61,7 +63,7 @@ cbuffer Params : register(b0)
     uint2 InSize;    // size of the texture bound at t0 (used to clamp RCAS loads)
     uint  Flags;
     uint  FirstSlice;  // absolute slice of the first array slice this dispatch covers
-    uint2 _pad;
+    uint2 WorkOrigin;   // virtual output origin in compact FSR work textures
     uint4 Fov;         // band (output px) | FOV_* flags | source w, h
     uint4 Content;     // the picture in the output: x0, y0, x1, y1 (the band is only where the area ends inside it)
     uint4 Region[2];   // per dispatched slice (z 0, 1): the area, x, y, w, h (output px)
@@ -176,7 +178,7 @@ void EmitW(uint2 pos, float3 c, float a, float t)
     if (Flags & FLAG_FINAL)
         c = FloatInv3(c);
 #endif
-    Dst[uint3(pos, (uint)gSlice)] = float4(c, a);
+    Dst[uint3(pos - WorkOrigin, (uint)gSlice)] = float4(c, a);
 }
 
 void Emit(uint2 pos, float3 c, float a) { EmitW(pos, c, a, 1.0); }
@@ -325,6 +327,19 @@ void Process(uint2 pos)
     float2 uv = (float2(pos) + 0.5) / float2(OutSize);
     float a = Src.SampleLevel(LinearClamp, float3(uv, gSlice), 0).a;
     EmitArea(pos, c, a);
+#elif PASS == 6
+    // Keep virtual image coordinates for FSR, RCAS, gaze and tint. The work
+    // texture stores only the active span. Padding must come from this frame,
+    // even after a viewport moves or shrinks in a reused swapchain texture.
+    const float2 local = (float2(pos) + 0.5) * (float2(Con0.xy) / float2(OutSize)) - float2(Con0.zw);
+    float4 value;
+    [branch] if (all(local >= 0.0) && all(local < float2(InSize))) {
+        value = Src.SampleLevel(LinearClamp, float3(local / float2(InSize), gSlice), 0);
+    } else {
+        value = Orig.Load(int4(pos, (uint)gSlice, 0));
+        [branch] if (Con1.x != 0) value.rgb = SrgbEncode4(value).rgb;
+    }
+    Dst[uint3(pos, (uint)gSlice)] = value;
 #elif PASS == 5
     // Single-proxy compatibility composition. Region and feather are already
     // written by the local EASU/RCAS dispatch. No peripheral reconstruction.

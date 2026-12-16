@@ -1,5 +1,12 @@
 # Change log
 
+## 0.7.5 • Live render and padded framebuffers
+
+- Add a per-game **Live SteamVR request** option for games without labeled eye draws. Show the global scale change and keep the game multiplier. Automatic resolution still requires stereo verification.
+- Allocate FSR 1 scratch space around the detected picture on fitted streams. Preserve the picture position, current padding, FXAA and the submitted surface size.
+- Distinguish the requested input, matching content, game texture, FSR working image and actual buffer size. A texture binding alone no longer qualifies as recent FSR work.
+- Update the controller and proxy together with SteamVR closed. The shared memory layout is now version 10.
+
 ## 0.7.4 • Stream framing preview
 
 - Fit FSR 1 back into the original texture for Steam Link and PICO Connect to address upper-left zoom with fixed pixel coordinates. The extra pass follows sharpening and optional FXAA.

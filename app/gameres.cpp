@@ -462,7 +462,7 @@ GlobalResResult SetGlobalResolution(const char *appKey, const GlobalResJob &job)
     }
     if (!s || job.checkOnly) { r.error=L"No active resolution change."; return r; }
     j.original = cur;
-    r.applied = j.applied = cur.scale * job.target;
+    r.applied = j.applied = RequestedScale(cur.scale,job.target);
     if (!(j.applied >= .2f && j.applied <= 5 && job.target > 0 && job.target < 1)) {
         r.error = L"Scale outside supported range. Use manual resolution.";
         return r;
@@ -471,6 +471,11 @@ GlobalResResult SetGlobalResolution(const char *appKey, const GlobalResJob &job)
     const int multiplier = s->GetInt32(appKey,kKey,&err);
     if (err && err != 5) { r.error = L"Cannot verify per-game multiplier."; return r; }
     r.perApp = err ? 100 : multiplier;
+    if ((job.expectedScale && !SameScale(cur.scale,job.expectedScale)) ||
+        (job.expectedApp && r.perApp!=job.expectedApp)) {
+        r.error = L"SteamVR resolution changed before the request. No settings changed.";
+        return r;
+    }
     if (!SaveJournal(j)) { r.error = L"Could not save recovery data. Resolution unchanged."; return r; }
     GlobalRes checked;
     if (!ReadGlobal(s,checked) || checked.manual != cur.manual || !SameScale(cur.scale,checked.scale)) {

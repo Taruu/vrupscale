@@ -21,6 +21,13 @@ def check(name,inputs,status,*extra):
 
 empty={'status.txt':'connected=0\n','performance.csv':'','frames.jsonl':'','README.txt':'private-string'}
 check('offline',empty,0)
+live='profileEnabled=1\nliveRender=1\nautomatic=0\nbaseScale=1.5\nappliedScale=0.375\nestimatedInput=1440x1440\n'
+request=empty|{'controller.txt':live+'matchingContent=1440x1440\ngameTexture=2900x2900\nworkingImage=2880x2880\nfsrBuffer=2976x2976\n'}
+result=check('live SteamVR scale and distinct sizes',request,0)
+assert b'from 150.0% to 37.5%' in result and b'Game texture 2900x2900' in result and b'FSR buffer 2976x2976' in result
+assert b'No matching game input' in check('unobserved live request',empty|{'controller.txt':live},0)
+check('live request never verifies automatic reduction',request,1,'--require-reduction')
+check('invalid buffer dimensions stay private',empty|{'controller.txt':live+'fsrBuffer=private-string\n'},2)
 check('stereo evidence required',empty,1,'--require-stereo')
 check('trace evidence required',empty,1,'--require-trace')
 check('unexpected archive member',empty|{'../secret':'private-string'},2)

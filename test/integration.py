@@ -3,9 +3,9 @@ from pathlib import Path
 import ctypes, mmap, struct, configparser, os, sys, subprocess as sp, tempfile, time, zipfile, shutil, json
 from ctypes import wintypes as wt
 
-suite_flags={'--fast','--changes','--live','--export','--routes'}
+suite_flags={'--fast','--changes','--live','--export','--routes','--request'}
 if set(sys.argv[1:])-suite_flags-{'--deferred','--warp'} or len(suite_flags.intersection(sys.argv[1:]))>1:
-    raise SystemExit('Use [--warp] [--deferred] [--fast | --changes | --live | --export | --routes]')
+    raise SystemExit('Use [--warp] [--deferred] [--fast | --changes | --live | --export | --routes | --request]')
 root = Path(__file__).resolve().parents[1]
 build = root/'build'
 os.chdir(build)
@@ -148,11 +148,13 @@ def settings():
     original=defaults.read_bytes()
     app('--set','sharpness=0.45','--set','mode=hybrid')
     app('--set','enabled=1',expected=2)
-    app('--settings',defaults,'--set','enabled=1')
+    app('--settings',defaults,'--set','enabled=1','--set','liveRender=1')
     app('--profile','steam.app.554','--set','tint=1')
     game=next((folder/'profiles').glob('*-steam.app.554.ini'))
     prefs=configparser.ConfigParser(); prefs.read(game)
     saved=prefs['upscale']
+    check(saved['liveRender']=='0','live render opt-in is never inherited from defaults')
+    app('--profile','steam.app.554','--set','liveRender=maybe',expected=2)
     check(saved['mode']=='hybrid' and saved['enabled']=='0' and saved['sharpness']=='0.45' and saved['debugTint']=='1',
           'CLI inherits custom defaults for a new key and discards global opt-in')
     defaults.write_bytes(original)
@@ -377,6 +379,109 @@ def routes():
         if server.poll() is None: server.terminate()
         server.wait()
 
+def requests():
+    key='steam.app.9123'
+    scene.write_text(key)
+    global_file.write_text('1 0')
+    def update(*values):
+        app('--profile',key,*[a for v in values for a in ('--set',v)])
+    def report(name):
+        with zipfile.ZipFile(temp/name) as z:
+            return dict(row.split('=',1) for row in z.read('controller.txt').decode().splitlines() if '=' in row)
+    def stop():
+        if proc and proc.poll() is None: proc.terminate(); proc.wait()
+        if server.poll() is None: server.terminate()
+        server.wait()
+    def active():
+        return journal.exists() and global_state()==(.25,1)
+    stream=dict(STUB_DRIVER='vrlink',STUB_VALUE='100')
+    update('mode=fsr','enabled=1','automatic=1','renderPercent=25','upscaleFactor=1.5')
+    server=start_server(70,VRUPSCALE_TEST_FULL_TARGETS='1')
+    proc=None
+    try:
+        time.sleep(1.3)
+        proc=controller(9,export='unlabeled.zip',**stream)
+        check(proc.wait(14)==0 and global_state()==(1,0) and not journal.exists() and
+              report('unlabeled.zip')['pauseReason']=='missing_pair',
+              'unlabeled Steam Link inputs cannot trigger automatic reduction')
+        update('liveRender=1')
+        proc=controller(8,export='request.zip',**stream)
+        check(until(lambda:active() and status()['referenceW']=='600' and status()['eyes']=='0'),
+              'live SteamVR request lowers game input without labeling the two full targets')
+        before=journal.read_bytes()
+        update('upscaleFactor=2')
+        check(until(lambda:status()['upscaleFactor'].startswith('2')) and active() and journal.read_bytes()==before,
+              'independent 2x working scale keeps one 25% request and the same journal')
+        check(proc.wait(12)==0 and not journal.exists() and global_state()==(1,0),
+              'controller close restores previous global Auto and scale')
+        snap=report('request.zip')
+        check(snap['automatic']=='0' and snap['liveRender']=='1' and snap['verified']=='0' and
+              snap.get('estimatedInput')==snap.get('matchingContent')=='600x650' and
+              snap.get('workingImage')==snap.get('fsrBuffer')=='1200x1300' and snap.get('gameTexture')=='600x650',
+              'report separates matching active image, working size, game surface and unverified stereo')
+        proc=controller(14,**stream)
+        check(until(active),'repeat request')
+        scene.write_text('steam.app.777')
+        check(until(lambda:global_state()==(1,0) and not journal.exists() and status()['enabled']=='0'),
+              'switch to another game restores scale and never inherits opt-in')
+        scene.write_text(key)
+        check(until(active),'per-game choice resumes only on return to selected game')
+        global_file.write_text('1.24 1')
+        check(until(lambda:not journal.exists() and status()['enabled']=='0') and global_state()==(1.24,1),
+              'independent SteamVR user change cancels the live request and wins')
+        check(proc.wait(18)==0 and global_state()==(1.24,1),'external edit is not re-applied on close')
+        global_file.write_text('0.2 1')
+        proc=controller(3,export='floor.zip',**stream)
+        check(proc.wait(7)==0 and not journal.exists() and global_state()==(.2,1) and
+              report('floor.zip')['pauseReason']=='invalid_target' and '20' in (temp/'msg.txt').read_text(encoding='utf-8'),
+              '20% global baseline cannot silently request a 5% global scale')
+        global_file.write_text('1 0')
+        for blocked in ({'STUB_MIRROR':'1'},{'STUB_MIRROR_ERROR':'5'},{'STUB_DASHBOARD':'1'},{'STUB_OWNER':'11'}):
+            log=temp/'calls.txt'
+            n=log.stat().st_size
+            proc=controller(2,**stream,**blocked)
+            check(proc.wait(6)==0 and global_state()==(1,0) and not journal.exists() and
+                  b'SetFloat' not in log.read_bytes()[n:],'no live writes for '+str(blocked))
+    finally:
+        stop()
+    server=start_server(22,honor=False,VRUPSCALE_TEST_FULL_TARGETS='1')
+    try:
+        time.sleep(1.3)
+        proc=controller(5,export='ignored.zip',**stream)
+        check(proc.wait(9)==0 and not journal.exists() and global_state()==(1,0),'unresponsive game request restores')
+        snap=report('ignored.zip')
+        check(snap['estimatedInput']=='600x650' and snap.get('originalSizeInput')=='1200x1300' and
+              'matchingContent' not in snap and snap['verified']=='0',
+              'a game retaining the original dimensions is distinguished from a bypass')
+        update('renderPercent=20')
+        proc=controller(5,**stream)
+        # The stub persists an OpenVR float with nine significant digits.
+        def at_floor():
+            value,manual=global_state()
+            return journal.exists() and manual==1 and ctypes.c_float(value).value==ctypes.c_float(.2).value
+        check(until(at_floor),'exact 20% request is inside the supported range')
+        check(proc.wait(8)==0 and not journal.exists() and global_state()==(1,0),'exact boundary request restores')
+        update('renderPercent=25')
+    finally:
+        stop()
+    server=start_server(30,honor=False,VRUPSCALE_TEST_NO_SCENE_DRAW='1')
+    try:
+        time.sleep(1.3)
+        proc=controller(9,export='bypass.zip',STUB_DRIVER='pico',STUB_VALUE='90')
+        check(until(active),'PICO request is independent of sampled compositor draws')
+        check(proc.wait(13)==0 and not journal.exists() and global_state()==(1,0),'PICO request restored')
+        snap=report('bypass.zip')
+        check(snap['route']=='pico' and snap['appPercent']=='90' and snap['estimatedInput']=='569x617' and
+              'matchingContent' not in snap and snap['verified']=='0' and 'bypass' in (temp/'msg.txt').read_text(encoding='utf-8'),
+              'a bypassed PICO route cannot report observed input or FSR success')
+        proc=controller(5,export='other.zip',STUB_DRIVER='other',STUB_VALUE='100')
+        check(until(active),'another eligible OpenVR driver can also request resolution')
+        update('enabled=0')
+        check(until(lambda:global_state()==(1,0) and not journal.exists()),'profile disable restores SteamVR')
+        check(proc.wait(9)==0 and report('other.zip')['route']=='unknown','unrecognized driver stays unlabeled')
+    finally:
+        stop()
+
 def changes():
     scene.write_text('steam.app.333')
     global_file.write_text('1 0')
@@ -461,9 +566,10 @@ def changes():
 if __name__=='__main__':
     print(temp,flush=True)
     settings()
-    if '--fast' not in sys.argv and '--routes' not in sys.argv:
+    if not {'--fast','--routes','--request'}.intersection(sys.argv):
         if '--changes' not in sys.argv and '--export' not in sys.argv: live()
         if '--live' not in sys.argv and '--export' not in sys.argv: changes()
         if '--changes' not in sys.argv and '--live' not in sys.argv: verified_export()
 
     if '--routes' in sys.argv or not suite_flags.intersection(sys.argv): routes()
+    if '--request' in sys.argv or not suite_flags.intersection(sys.argv): requests()

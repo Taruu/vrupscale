@@ -27,6 +27,7 @@
     X(FSR_COMPOSE_X0, "upscale.hlsl", "PASS=5;XFORM=0") \
     X(FSR_COMPOSE_X1, "upscale.hlsl", "PASS=5;XFORM=1") \
     X(FSR_COMPOSE_X2, "upscale.hlsl", "PASS=5;XFORM=2") \
+    X(FSR_FIT, "upscale.hlsl", "PASS=6;XFORM=0") \
     X(T_CACHE_X0, "temporal.hlsl", "TPASS=15;XFORM=0") \
     X(T_CACHE_X1, "temporal.hlsl", "TPASS=15;XFORM=1") \
     X(T_CACHE_X2, "temporal.hlsl", "TPASS=15;XFORM=2") \

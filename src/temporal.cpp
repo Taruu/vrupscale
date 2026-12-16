@@ -1010,7 +1010,9 @@ void SpatialSpan(const TexState *ts, LONGLONG now, uint32_t span[4])
 {
     const UINT ow = ts->plan.outW, oh = ts->plan.outH;
     const LinkGeo g = ContentGeo(ts);
-    if (g_cfg.patch || g.full || now < g_probeFastUntil) {
+    // The stream fit pass copies everything outside the reconstructed
+    // span from the current input. It can cover a growing image immediately.
+    if (g.full || (!ts->plan.fitStream && (g_cfg.patch || now < g_probeFastUntil))) {
         span[0] = span[1] = 0;
         span[2] = ow;
         span[3] = oh;

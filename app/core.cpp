@@ -146,6 +146,7 @@ bool LoadSettings(const std::wstring &p, Profile &s, bool *adjusted)
     std::wstring mode = IniStr(p, L"upscale", L"mode");
     VuPreset(s, VuParseMode(mode.c_str()));
     IniBool(p, L"upscale", L"automatic", s.automatic);
+    if (!s.automatic) IniBool(p, L"upscale", L"liveRender", s.liveRender);
     IniBool(p, L"upscale", L"patch", s.patch);
     IniInt(p, L"upscale", L"pixelPercent", s.pixelPercent);
     IniInt(p, L"upscale", L"renderPercent", s.renderPercent);
@@ -227,6 +228,7 @@ static bool WriteProfile(const std::wstring &p, Profile s)
     put(L"upscale", L"enabled", s.enabled ? L"1" : L"0");
     put(L"upscale", L"mode", VuNames[s.mode]);
     put(L"upscale", L"automatic", s.automatic ? L"1" : L"0");
+    put(L"upscale", L"liveRender", s.liveRender && !s.automatic ? L"1" : L"0");
     put(L"upscale", L"patch", s.patch ? L"1" : L"0");
     put(L"upscale", L"pixelPercent", std::to_wstring(s.pixelPercent));
     put(L"upscale", L"renderPercent", std::to_wstring(s.renderPercent));
@@ -288,7 +290,7 @@ bool SaveSettings(const std::wstring &p, const Profile &s)
 bool SameSettings(const Profile &a, const Profile &b)
 {
     auto feq = [](float x, float y) { return fabsf(x - y) < 0.004f; };
-    if (a.renderPercent!=b.renderPercent || a.logLevel!=b.logLevel || a.automatic != b.automatic || a.patch != b.patch || a.pixelPercent != b.pixelPercent ||
+    if (a.liveRender!=b.liveRender || a.renderPercent!=b.renderPercent || a.logLevel!=b.logLevel || a.automatic != b.automatic || a.patch != b.patch || a.pixelPercent != b.pixelPercent ||
         a.debugView != b.debugView || !feq(a.processingArea, b.processingArea) || a.enabled != b.enabled || a.mode != b.mode || !feq(a.upscaleFactor, b.upscaleFactor) ||
         a.fastHistory != b.fastHistory || a.bilinearEdges != b.bilinearEdges || a.gazeFollow != b.gazeFollow ||
         a.gazeShow != b.gazeShow || fabsf(a.gazeOffset[0] - b.gazeOffset[0]) > 0.0002f ||
@@ -318,7 +320,7 @@ bool SetSettingByName(Profile &s, const std::wstring &key, const std::wstring &v
     wchar_t *end;
     const float f = (float)wcstod(v.c_str(), &end);
     const int b=VuBool(v.c_str());
-    if (b<0 && (key==L"enabled" || key==L"automatic" || key==L"patch" || key==L"sharpHistory" ||
+    if (b<0 && (key==L"enabled" || key==L"automatic" || key==L"liveRender" || key==L"patch" || key==L"sharpHistory" ||
         key==L"bilinearEdges" || key==L"followGaze" || key==L"showGaze" || key==L"debugTint" ||
         key==L"tint" || key==L"hotkeys")) return false;
     if (key==L"fxaa" && VuFxaa(v.c_str())<0) return false;
@@ -327,7 +329,8 @@ bool SetSettingByName(Profile &s, const std::wstring &key, const std::wstring &v
         if (m < 0) return false;
         if (m != s.mode) VuPreset(s, m);
     } else if (key == L"enabled") s.enabled = b;
-    else if (key == L"automatic") s.automatic = b;
+    else if (key == L"automatic") { s.automatic = b; if (b) s.liveRender = 0; }
+    else if (key == L"liveRender") { s.liveRender = b; if (b) s.automatic = 0; }
     else if (key == L"logLevel") {
         if (!_wcsicmp(v.c_str(),L"error") || v==L"0") s.logLevel=0;
         else if (!_wcsicmp(v.c_str(),L"info") || v==L"1") s.logLevel=1;
@@ -719,25 +722,43 @@ void Channel::SendCommand(uint32_t cmd, uint32_t seconds)
 
 std::optional<ImageSize> RecentProxy(const VuStatus &st, DWORD now)
 {
+    return st.current.mode==kVuModeFsr ? RecentInput(st,now) : std::nullopt;
+}
+
+std::optional<ImageSize> RecentInput(const VuStatus &st, DWORD now, uint32_t expectedW, uint32_t expectedH)
+{
     const auto &c=st.current;
-    if (!c.enabled || c.mode!=kVuModeFsr || !c.referenceW || !c.referenceH || now-st.tick>700) return {};
+    if (!c.enabled || !c.referenceW || !c.referenceH || now-st.tick>700) return {};
+    const bool alternate=expectedW && expectedH;
+    if (!alternate) { expectedW=c.referenceW; expectedH=c.referenceH; }
     const auto factor=VuFactor(c);
-    const auto ow=c.targetW?c.targetW:(uint32_t)lround(c.referenceW*factor);
-    const auto oh=c.targetH?c.targetH:(uint32_t)lround(c.referenceH*factor);
+    const auto ow=!alternate && c.targetW?c.targetW:(uint32_t)lround(expectedW*factor);
+    const auto oh=!alternate && c.targetH?c.targetH:(uint32_t)lround(expectedH*factor);
     std::optional<ImageSize> found;
     for (unsigned i=0;i<st.texCount && i<kVuMaxTex;++i) {
         const auto &t=st.tex[i];
         if (!t.upscaled || !t.lastSeenTick || now-t.lastSeenTick>700) continue;
+        if ((c.mode==kVuModeFsr || c.mode==kVuModeBilinear) && (!t.spatialTick || now-t.spatialTick>700)) continue;
         // A padded allocation can hold a smaller scene. Never mix content and
         // allocation dimensions, even during a partially published update.
         ImageSize image{t.w,t.h,t.outW,t.outH};
         if (t.contentW || t.contentH || t.contentOutW || t.contentOutH)
             image={t.contentW,t.contentH,t.contentOutW,t.contentOutH};
-        auto [w,h,outW,outH]=image;
+        const auto w=image.w, h=image.h, outW=image.outW, outH=image.outH;
         if (!w || !h || !outW || !outH || w>t.w || h>t.h || outW>t.outW || outH>t.outH ||
-            fabs(double(w)-c.referenceW)>16 || fabs(double(h)-c.referenceH)>16 ||
+            fabs(double(w)-expectedW)>16 || fabs(double(h)-expectedH)>16 ||
             fabs(double(outW)-ow)>16 || fabs(double(outH)-oh)>16) continue;
         if (found && (found->w!=w || found->h!=h || found->outW!=outW || found->outH!=outH)) return {};
+        // Several swapchain allocations can carry the same active image.
+        // Show a backing size only when it is unambiguous.
+        if (!found || (found->surfaceW==t.w && found->surfaceH==t.h)) {
+            image.surfaceW=t.w; image.surfaceH=t.h;
+        }
+        if (t.scratchW && t.scratchH && t.scratchW>=outW && t.scratchH>=outH &&
+            t.scratchW<=t.outW && t.scratchH<=t.outH &&
+            (!found || (found->scratchW==t.scratchW && found->scratchH==t.scratchH))) {
+            image.scratchW=t.scratchW; image.scratchH=t.scratchH;
+        }
         found=image;
     }
     return found;

@@ -12,7 +12,7 @@ An interrupted copy can leave `dxgi.dll.VRUpscaleNext.new` in the compositor fol
 
 ## Normal exit
 
-Turn off **Enable for this game**, leave the scene, or close VRUpscale Next. Wait for the controller to finish. A profile remains opted in until you disable it. Manual resolution makes no automatic change.
+Turn off **Enable for this game**, leave the scene, or close VRUpscale Next. Wait for the controller to finish. A profile remains opted in until you disable it. Both Automatic resolution and Live SteamVR request use the same global recovery journal. Turn both off for manual input. If you change the global setting yourself while a request is active, the controller preserves the independent edit.
 
 ## Recovery after a crash
 

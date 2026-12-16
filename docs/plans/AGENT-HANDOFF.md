@@ -4,7 +4,11 @@ Reviewed 15–16 December 2026 against [0.7.2 at 1a23e87](https://github.com/Tar
 
 Use UTC (UTC+00:00) for all notes, reports, log timestamps and dated filenames. Convert external timestamps using the source offset and preserve original logs. Keep measured durations and monotonic ticks unchanged.
 
-## Start here · 0.7.4 on 16 December UTC
+## Start here · 0.7.5 on 16 December UTC
+
+Read the [game and framebuffer investigation](2026-12-16-fsr1.md#074-game-sessions--16161623-utc) and [live request test](../HARDWARE.md#testing-the-live-request). The app now offers a per-game Live SteamVR request, separate from verified Automatic resolution. Its opt-in is off by default. Game input, FSR image, work buffer and stream allocation have different meanings. The padded 1052/2900 GPU replay passed. On-device 0.7.5 game results remain open. Install the matching layout 10 controller and proxy together with SteamVR closed. The last observed global scale was already 20%. A 25% relative request needs at least 80% global.
+
+## Earlier 0.7.4 observations
 
 The Steam Link VRChat test exposed upper-left zoom and a padded texture reporting bug. The [0.7.4 software checks](2026-12-16-fsr1.md) passed for a fixed pixel range. Check headset framing with the 0.7.4 proxy using the [hardware guide](../HARDWARE.md). The fitted output has the original submitted dimensions. Higher working resolutions do not imply higher encoder resolution. The PICO bypass remains unresolved.
 

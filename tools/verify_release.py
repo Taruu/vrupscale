@@ -80,7 +80,7 @@ def archive_check(path):
         source=(root/'src/gen/shaders.bin').read_bytes()
         require(source in binaries['dxgi.dll'] and source[:4]==b'VUSH','Embedded shaders differ from source')
         count=struct.unpack_from('<I',source,4)[0]
-        require(count==70,'Unexpected permutation count')
+        require(count==71,'Unexpected permutation count')
         for n in range(count):
             offset,length=struct.unpack_from('<II',source,8+8*n)
             require(offset>=8+count*8 and length>4 and offset+length<=len(source) and

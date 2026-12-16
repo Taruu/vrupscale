@@ -15,7 +15,7 @@
 #include <vector>
 #include <utility>
 
-#define VU_VERSION_STR "0.7.4"
+#define VU_VERSION_STR "0.7.5"
 
 namespace vu {
 

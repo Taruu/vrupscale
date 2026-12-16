@@ -34,7 +34,21 @@ GameResResult SetGameResolution(const char *appKey, const GameResJob &job);
 
 // A pending journal is the only authority for restoring global settings.
 struct GlobalRes { float scale = 1; bool manual = true; };
-struct GlobalResJob { bool restore = false; float target = 1; bool checkOnly = false; };
+// Round only floating-point noise around the supported endpoints. A request
+// outside the range must remain visible to the user and must not be applied.
+inline float RequestedScale(float base, float share) {
+    const float value=base*share;
+    if (value<.2f && value>=.2f-1.e-6f) return .2f;
+    if (value>5.f && value<=5.f+1.e-6f) return 5.f;
+    return value;
+}
+struct GlobalResJob {
+    bool restore = false;
+    float target = 1;
+    bool checkOnly = false;
+    float expectedScale = 0;
+    int expectedApp = 0;
+};
 struct GlobalResResult {
     bool ok = false, conflict = false;
     float applied = 0;
