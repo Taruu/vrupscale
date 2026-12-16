@@ -1,6 +1,6 @@
 # Hardware debugging checklist
 
-**Live stereo validation is pending.** On 15 December 2026 the grid reached the PICO 4 Pro over Steam Link. PICO Connect showed no grid with VR View closed. Neither route produced a confirmed live pair. Keep both at Native 1.00× until the relevant route passes. The [hardware handoff](https://github.com/Taruu/vrupscale/blob/codex/vrupscale-next/docs/plans/2026-12-15-hardware-follow-up.md) records the measurements and next tests.
+**PICO Connect passed the standalone FSR 1 check on 16 December 2026.** The tester saw both grid intervals in both eyes with VR View closed. SteamVR recorded 2,243 presents, zero dropped and zero reprojected. Game proxy stereo validation remains pending on both routes. Keep games at Native 1.00×. The [earlier hardware handoff](https://github.com/Taruu/vrupscale/blob/codex/vrupscale-next/docs/plans/2026-12-15-hardware-follow-up.md) describes the proxy tests.
 
 ## Full Frame FSR 1 on streamed headsets
 
@@ -50,7 +50,7 @@ Steam Link may send each eye to a separate full-size render target. StereoCheck 
 |---|---|---|---|
 | GeForce RTX 3080, driver 621.01, synthetic D3D11 | See [software results](BENCHMARKS.md) | [Lab results](EXPERIMENTS.md) | Live SteamVR composition and encoding |
 | PICO 4, PICO Connect, SteamVR | Untested | Lab only | Verify both eyes on this model |
-| PICO 4 Pro, PICO Connect 10.6.6 | No grid in the headset, zero jobs with VR View closed | Untested | Find a supported processing point for this route |
+| PICO 4 Pro, PICO Connect 10.6.6 | Standalone pre-submit FSR 1 passed at both scales. Earlier proxy test had zero jobs. | Untested | Find a supported processing point for games |
 | PICO 4 Pro, Steam Link | Native headset grid confirmed with VR View closed | Untested | Separate targets seen in the trace. Live pairing remains unverified |
 | PICO 4, Steam Link | Untested | Lab only | Verify both eyes and compression |
 | Quest 2, Steam Link | Untested | Lab only | Verify both eyes and compression |

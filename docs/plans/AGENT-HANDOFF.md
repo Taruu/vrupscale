@@ -6,7 +6,7 @@ Reviewed 15–16 December 2026 against [0.7.2 at 1a23e87](https://github.com/Tar
 
 The two-pass Steam Link reproduction and the PICO no-draw control are in [the stub](../../test/stub/scene.cpp) and [the scene suite](../../test/stereo_check.py). See [the software results](2026-12-16-fsr1.md). Read the [hardware guide](../HARDWARE.md) before the next test. Keep the existing 0.7.2 headset observations separate.
 
-1. With VRChat and VR View closed, compare **FSR1Check.cmd** on PICO Connect and Steam Link. Check the two grid intervals separately in each eye and the untinted return to Native. This path reconstructs only the test scene before OpenVR submission.
+1. **FSR1Check.cmd passed on PICO Connect** at 1.30× and 1.50×. The tester confirmed both intervals in both eyes and the return to clear output. Repeat on Steam Link with VRChat and VR View closed. This path reconstructs only the test scene before OpenVR submission.
 2. With the 0.7.3 proxy installed, try **FSR1ProxyCheck.cmd** on Steam Link first. A working grid plus matching bindings is useful spatial evidence even if live stereo assignment remains inconclusive. The PICO no-draw path needs a supported driver-side integration for game inputs. Neither launcher writes resolution settings.
 3. For automatic reduction, find a live per-eye signal independent of draw order, texture size and target identity. The two full-view observations are interchangeable under an eye swap. Test with equal-size independent inputs, reversed order, missing sides, conflicting evidence and target reuse. Keep automatic reduction paused without a reliable signal and never promote diagnostic aliases to a game profile.
 
