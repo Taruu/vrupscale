@@ -97,7 +97,7 @@ static void __stdcall SetBool(const char *sec, const char *key, bool v, int *err
 static bool __stdcall GetBool(const char *sec, const char *key, int *err)
 {
     GlobInit(); ReadDisk();
-    if (!strcmp(key,"showMirrorView")) { *err=0; return Env("STUB_MIRROR",0)!=0; }
+    if (!strcmp(key,"showMirrorView")) { *err=Env("STUB_MIRROR_ERROR",0); return Env("STUB_MIRROR",0)!=0; }
     Log("GetBool %s %s -> %d", sec, key, g_manual);
     if (err) *err = 0;
     return g_manual != 0;

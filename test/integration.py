@@ -355,6 +355,10 @@ def routes():
         with zipfile.ZipFile(temp/'mirror.zip') as z:
             snapshot=z.read('controller.txt')
             check(b'pauseReason=mirror_open' in snapshot and b'route=pico' in snapshot,'mirror cause is actionable in the report')
+        proc=controller(3,export='unknown-mirror.zip',STUB_DRIVER='vrlink',STUB_VALUE='100',STUB_MIRROR_ERROR='5')
+        check(proc.wait(7)==0 and global_state()==(1,0) and not journal.exists(),'unknown Steam Link mirror state leaves Auto intact')
+        with zipfile.ZipFile(temp/'unknown-mirror.zip') as z:
+            check(b'pauseReason=mirror_open' in z.read('controller.txt'),'unknown mirror state pauses automatic measurement')
         proc=controller(9,export='wrongsize.zip',STUB_DRIVER='vrlink',STUB_VALUE='137')
         check(until(lambda:status()['referenceW']=='1405' and status()['eyes']=='0',5),
               'expected size uses square root of the app percentage and excludes a smaller stream')

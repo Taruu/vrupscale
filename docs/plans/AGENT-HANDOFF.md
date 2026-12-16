@@ -2,13 +2,13 @@
 
 Reviewed 15–16 December 2026 against [0.7.2 at 1a23e87](https://github.com/Taruu/vrupscale/commit/1a23e874fb3bacfa6da24dff21fb62942d9c63e5). Use the [main roadmap](../ROADMAP.md) for priorities and the [hardware record](2026-12-15-hardware-follow-up.md) for the actual headset observations. Preserve the [original plan](VRUpscale-Next-Implementation-Plan.md) as supplied.
 
-## Start here · Reproduce Steam Link in software
+## Start here · 0.7.3 on 16 December
 
-**First task** — Add a synthetic scene to [the OpenVR stub](../../test/stub/scene.cpp) and [the scene tests](../../test/stereo_check.py). Reproduce the two passes seen in the headset trace. Keep the existing split, ambiguous and direct cases as controls.
+The two-pass Steam Link reproduction and the PICO no-draw control are in [the stub](../../test/stub/scene.cpp) and [the scene suite](../../test/stereo_check.py). See [the software results](2026-12-16-fsr1.md). Read the [hardware guide](../HARDWARE.md) before the next test. Keep the existing 0.7.2 headset observations separate.
 
-- Draw each input into the shared 1344 × 2048 cropped intermediate, then into one of six rotating 1344 × 1344 full targets, three per eye. Include repeated draws. Swap the order of the eyes and randomize target identifiers. Test missing inputs, alias reuse, a mirror opening, route changes and stale samples.
-- Use the scene’s 1488² left and 1584² right markers as test truth. Switch to independent 1728² inputs. With no reliable live side signal, expect processing jobs, no confirmed live pair, no automatic change and an inconclusive result. This reproduces the observed defect safely.
-- **Question** — What information available at draw time can identify a side independently of texture size, submission order and target identity? Demonstrate it with equal-size inputs and reversed order. If no such signal exists, document the missing information and keep automatic reduction paused. Do not copy the marker mapping into a game profile.
+1. With VRChat and VR View closed, compare **FSR1Check.cmd** on PICO Connect and Steam Link. Check the two grid intervals separately in each eye and the untinted return to Native. This path reconstructs only the test scene before OpenVR submission.
+2. With the 0.7.3 proxy installed, try **FSR1ProxyCheck.cmd** on Steam Link first. A working grid plus matching bindings is useful spatial evidence even if live stereo assignment remains inconclusive. The PICO no-draw path needs a supported driver-side integration for game inputs. Neither launcher writes resolution settings.
+3. For automatic reduction, find a live per-eye signal independent of draw order, texture size and target identity. The two full-view observations are interchangeable under an eye swap. Test with equal-size independent inputs, reversed order, missing sides, conflicting evidence and target reuse. Keep automatic reduction paused without a reliable signal and never promote diagnostic aliases to a game profile.
 
 ### Evidence to inspect
 
@@ -21,7 +21,7 @@ Reviewed 15–16 December 2026 against [0.7.2 at 1a23e87](https://github.com/Tar
 
 ## Full Frame · Can the application prove real savings?
 
-- [StereoCheck](../../app/stereo_check.cpp) allocates constant sizes and controls its own Native session. Keep it as a routing diagnostic. How can a separate scale-responsive scene follow SteamVR recommendations, resize its submissions and let the controller own the resolution change? Include a scene that ignores the request to verify rollback.
+- [StereoCheck](../../app/stereo_check.cpp) allocates preset sizes and controls its own session. Keep it as a routing diagnostic. How can a separate scale-responsive scene follow SteamVR recommendations, resize its submissions and let the controller own the resolution change? Include a scene that ignores the request to verify rollback.
 - [Controller](../../app/controller.cpp) functions `Fresh`, `VerifiedPair` and `Controller::Send` check timing, scale and dimensions. Each sample must be at most 700 ms old with less than 120 ms between eyes. The per-app percentage is an area fraction. Check the square root is applied once and the original dimensions remain the baseline. Verify both reconstructed axes within the current 16-pixel tolerance.
 - Trace a successful request and a rejected one through [resolution management](../../app/gameres.cpp) and [integration tests](../../test/integration.py). What happens on a scene switch, focus loss, mirror opening, external setting edit or controller crash? Record the global scale, Auto/Custom state and per-app multiplier before and after each trial. Follow [recovery guidance](../RECOVERY.md).
 

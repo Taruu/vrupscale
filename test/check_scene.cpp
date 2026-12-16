@@ -20,7 +20,9 @@ int wmain()
     }
     if (!st.hooksInstalled) return 10;
     check::RunLog log;
-    int result=check::Run(false,log);
+    auto mode=GetEnvironmentVariableA("STUB_FSR",nullptr,0)?check::Mode::SceneFsr:
+              GetEnvironmentVariableA("STUB_PROXY",nullptr,0)?check::Mode::ProxyFsr:check::Mode::Native;
+    int result=check::Run(mode,log);
     if (result!=2) log.Save();
     if (!monitor.ReadStatus(st) || st.current.enabled || st.eyes[0].w || st.eyes[1].w) return 11;
     puts("PASS proxy is in passthrough with empty measurements");

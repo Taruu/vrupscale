@@ -1,6 +1,6 @@
 # VRUpscale Next
 
-Windows x64 • SteamVR • D3D11 • 0.7.2 preview
+Windows x64 • SteamVR • D3D11 • 0.7.3 preview
 
 This fork of [Zakhazerd/vrupscale at 85d758a](https://github.com/Zakhazerd/vrupscale/tree/85d758aed199e8a4f799ce47dcdc18c0f6e0aca2) reconstructs each eye before SteamVR presents it. The game must actually submit fewer pixels for render savings. All games begin in passthrough. The standard package has no updater, vendor temporal runtime, game plug-in, codec change or pose driver.
 
@@ -10,9 +10,20 @@ This fork of [Zakhazerd/vrupscale at 85d758a](https://github.com/Zakhazerd/vrups
 
 **[Main roadmap](docs/ROADMAP.md)** — First deliver Full Frame and fixed Circular FSR 1 on Steam Link without eye tracking. Evaluate FSR 2 and DLSS Super Resolution next. Extend eye tracking last. See the [project review and questions for agents](https://github.com/Taruu/vrupscale/blob/codex/vrupscale-next/docs/plans/AGENT-HANDOFF.md).
 
+## Full Frame FSR 1 checks
+
+With SteamVR running, close VRUpscale, VRChat, VR View and the dashboard. The following 25-second tests leave SteamVR settings and profiles alone. Both use the same embedded FSR 1 shaders. Look for a yellow frame and cyan grid in **both eyes at 3–6 seconds and 12–15 seconds**. Each grid is followed by an untinted interval with RCAS at 0.30.
+
+| Launcher | What it checks |
+|---|---|
+| **FSR1Check.cmd** | The standalone scene renders fewer pixels and reconstructs each eye before OpenVR submission. Try this first on PICO Connect and Steam Link. No new proxy installation required. This only tests the included scene. |
+| **FSR1ProxyCheck.cmd** | The scene submits smaller textures and the installed 0.7.3 compositor proxy attempts reconstruction. Use this to test the path available to games. Unlabeled draws or missing GPU pairs remain inconclusive. |
+
+The tests use 1.30× and 1.50×, then return to Native. Keep automatic resolution off for games on both routes until the [hardware checks](docs/HARDWARE.md) pass. No headset result has been recorded for these two launchers yet.
+
 ## Standalone headset check
 
-Install the matching 0.7.2 proxy with SteamVR closed. Close the controller and start SteamVR through Steam Link without launching a game. Keep **VR View** and the dashboard closed. Run **StereoCheck.cmd** from this package. Look at the circular target with both eyes. The yellow frame and cyan grid should appear after 3 seconds, stay for 19 seconds, then disappear. The check exits after 25 seconds and leaves SteamVR running. Esc ends the check early.
+Install the matching 0.7.3 proxy with SteamVR closed. Close the controller and start SteamVR through Steam Link without launching a game. Keep **VR View** and the dashboard closed. Run **StereoCheck.cmd** from this package. Look at the circular target with both eyes. The yellow frame and cyan grid should appear after 3 seconds, stay for 19 seconds, then disappear. The check exits after 25 seconds and leaves SteamVR running. Esc ends the check early.
 
 This is a Native 1.00× check. It changes no SteamVR scale or game profile. Keep automatic scaling off until both the headset observation and the measurement log agree. See the [standalone test details](docs/HARDWARE.md#standalone-stereo-check).
 
@@ -21,7 +32,7 @@ This is a Native 1.00× check. It changes no SteamVR scale or game profile. Keep
 1. Extract the complete Windows ZIP to a writable folder. Keep `payload` and `selftest` separate. With SteamVR and the controller closed, run `Preflight.cmd`. This checks installation readiness without opening SteamVR or changing its settings. Run `selftest\selftest.cmd` with SteamVR closed. It exercises immediate and deferred D3D11 contexts on the local GPU. Results go into `immediate.txt` and `deferred.txt` in the self-test folder.
 2. With SteamVR closed, open `vrupscale.exe`. In **Profiles**, check the SteamVR location, then select **Install / update**. The only installed runtime file is `SteamVR\bin\win64\dxgi.dll`. If a different tool owns it, the installer refuses to replace it. The controller runs from the extracted folder.
 3. Start SteamVR and open the intended scene. Check the application key on **Upscaling**. Choose **Native** first, enable that profile, and briefly check **Tint** under **Advanced** in both eyes. Look for a yellow square with a cyan 3x3 grid in each eye. A grid only in VR View confirms the mirror path alone. Turn Tint off after this check. The dashboard, internal tools and unidentified scenes are excluded.
-4. Choose **Ultra Quality** and leave **Automatic resolution** enabled. Keep the controller open. Wait for verification of *both* eyes. Compare the original, input and output sizes. The default uses FSR 1, factor 1.30, RCAS 0.30, a fixed center 60% wide and high, Catmull-Rom outside and FXAA off.
+4. Only on a route with verified stereo processing, choose **Ultra Quality** and enable **Automatic resolution**. Keep the controller open. Wait for verification of *both* eyes. Compare the original, input and output sizes. The default uses FSR 1, factor 1.30, RCAS 0.30, a fixed center 60% wide and high, Catmull-Rom outside and FXAA off.
 5. Use **Bypass upscaling** for an immediate comparison at the same input resolution. Disable the profile or close the controller to restore the saved global resolution. For a true native comparison, restore the original resolution and confirm the game adopted it.
 
 The controller saves settings in `%LOCALAPPDATA%\VRUpscaleNext` and a separate file per OpenVR application key under `profiles`. It never writes the game's own configuration. Automatic mode journals the global scale and Auto/Custom state, preserves the per-game multiplier and requests original scale × pixel fraction. Independent SteamVR changes take priority. If the measured dimensions do not match, the controller returns to passthrough and attempts restoration. Read [recovery](docs/RECOVERY.md) if it reports an outstanding change.

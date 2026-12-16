@@ -1,5 +1,12 @@
 # Change log
 
+## 0.7.3 • Full Frame FSR 1 test preview
+
+- Compare scene-side and compositor-side FSR 1 at 1.30× and 1.50× with new standalone launchers. Both leave SteamVR resolution unchanged.
+- Keep cached texture dimensions visible after a sharpening change. Show matching texture sizes separately from stereo verification on streaming routes.
+- Stop the scene on a route switch and pause automatic scaling when VR View status is unavailable. Require paired GPU timings for a successful stereo check.
+- Reproduce the Steam Link crop and rotating targets and the PICO no-draw route with a private OpenVR fixture. Headset compatibility with games remains unverified.
+
 ## 0.7.2 • Stereo measurement preview
 
 - Separate measured eyes from texture pools. Clear stale sizes and paired GPU timings on expiry, scene or configuration changes, and passthrough.

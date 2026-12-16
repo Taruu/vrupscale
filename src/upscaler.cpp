@@ -14,6 +14,7 @@
 // with SetPrivateDataInterface, so they die with the compositor's objects. Anything they own is
 // released later on the render thread (deferred), never inside D3D's own teardown.
 #include "internal.h"
+#include "spatial_params.h"
 #include "control_shared.h"
 
 #include <d3d11_4.h>
@@ -45,23 +46,7 @@ const char *XformName(int x) { return x == kSrgb ? "srgb->perceptual" : (x == kF
 
 namespace {
 
-constexpr UINT FLAG_FINAL = 4, FLAG_TINT = 8;
-
-struct Params {
-    uint32_t con0[4], con1[4], con2[4], con3[4];
-    uint32_t outSize[2];
-    uint32_t inSize[2];
-    uint32_t flags;
-    uint32_t pad[3];
-    uint32_t fov[4];        // band | FOV_* | source w, h
-    uint32_t content[4];    // the picture in the output: x0, y0, x1, y1
-    uint32_t region[2][4];  // per dispatched slice: the area x, y, w, h
-    uint32_t marks[2][4];   // per dispatched slice: gaze ring x, y | calibration cross x, y (~0u = none)
-    uint32_t span[4];       // what the passes over the picture cover: x, y, w, h (SpatialSpan)
-    uint32_t sharp[2][4];   // per dispatched slice: the sharpening area x, y, w, h (holds the area)
-    uint32_t rcasCon[4];    // EASU+RCAS: RCAS's constants (con0..3 are EASU's)
-};
-static_assert(sizeof(Params) == 256, "cbuffer layout must match upscale.hlsl");
+using Params = SpatialParams;
 constexpr uint32_t FOV_ON = 1, FOV_BILINEAR = 2, FOV_SHARP = 4;
 
 struct RejectRecord { LONG cfgGen; LONG markGen; int token; int unticked; };   // token: row in the app's texture list
@@ -164,6 +149,7 @@ DevState *CreateDevState(ID3D11Device *dev)
     HRESULT hr = S_OK;
     for (int i = 0; i < SH_COUNT && SUCCEEDED(hr); ++i) {
         BlobRef b = GetShaderBlob(i);
+        if (!b.data) { LOGE("embedded shader %d unavailable: rebuild the shader pack", i); return ds; }
         hr = dev->CreateComputeShader(b.data, b.size, nullptr, ds->cs[i].Put());
         if (FAILED(hr)) LOGE("device %p: CreateComputeShader(#%d) failed (0x%08lx)", (void *)dev, i, (unsigned long)hr);
     }
@@ -1667,6 +1653,7 @@ void ApplyConfig(const Config &nc, const char *source)
     InterlockedIncrement(&g_outGen);   // repaint every proxy once with the new settings
     ReleaseSRWLockExclusive(&g_cfgLock);
     ControlNoteState(nc);   // (so that the app saving this state later is recognised: ReloadConfig)
+    if (replan) ResetTextureTable();
     if (switchScene) ResetScene();
     if (replan || nc.enabled!=old.enabled || nc.referenceW!=old.referenceW || nc.referenceH!=old.referenceH)
         ResetMeasurements();

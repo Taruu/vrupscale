@@ -37,7 +37,8 @@ def select():
     paths=set(sp.check_output(['git','ls-tree','-r','--name-only',upstream],text=True).splitlines())
     paths.update('''
         app/controller.cpp app/controller.h app/report.cpp app/stereo_check.cpp app/check_layout.h app/check_renderer.h shaders/debug_grid.hlsl
-        src/patch.h src/stereo.h src/rotate.h src/settings.h src/temporal_params.h
+        src/patch.h src/stereo.h src/rotate.h src/settings.h src/temporal_params.h src/spatial_params.h
+        app/check_fsr.h tools/FSR1Check.cmd tools/FSR1ProxyCheck.cmd
         test/benchmark.inc test/stereo.inc test/stereo_check.py test/check_scene.cpp test/check_layout.cpp test/stub/scene.cpp test/integration.py test/log_queue.cpp test/native_ui.cpp
         test/package.py test/reports.py test/hardware_trials.py
         third_party/openvr/openvr_capi.h tools/StereoCheck.cmd tools/Preflight.cmd tools/Restore.cmd tools/build.py tools/measure.py tools/review_report.py

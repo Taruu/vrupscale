@@ -2,9 +2,12 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <cstring>
 #include <cstdio>
+#include <algorithm>
+#include <random>
 #pragma push_macro("__WIN32")
 #undef __WIN32
 #pragma GCC diagnostic push
@@ -47,8 +50,99 @@ struct EyeImage {
     ComPtr<ID3D11ShaderResourceView> view;
     UINT size=0;
 };
-static EyeImage images[2];
+static EyeImage images[2][3];
 static ComPtr<ID3D11RenderTargetView> output;
+static ComPtr<ID3D11RenderTargetView> crop,views[6];
+static int slots[]={0,1,2,3,4,5};
+static unsigned restored[2][2]{};
+static void ObserveProxy(ID3D11DeviceContext *ctx,unsigned eye,UINT input) {
+    if (!flag("STUB_PROXY") || (input!=1551 && input!=1344)) return;
+    ComPtr<ID3D11ShaderResourceView> sampled;
+    ctx->PSGetShaderResources(0,1,&sampled);
+    ComPtr<ID3D11Resource> res;
+    ComPtr<ID3D11Texture2D> t;
+    if (!sampled) return;
+    sampled->GetResource(&res);
+    if (!res || FAILED(res.As(&t))) return;
+    D3D11_TEXTURE2D_DESC d{};
+    t->GetDesc(&d);
+    if (d.Width==2016 && d.Height==2016) ++restored[input==1344][eye];
+}
+// Use a real texture sample for the stream pass. The scene's PS only draws
+// the target and would ignore a bound SRV, hiding a broken proxy.
+static ComPtr<ID3D11PixelShader> streamShader;
+static unsigned gridSeen[2][2]{}, cleanSeen[2][2]{};
+static bool CheckStreamPixel(ID3D11Device *dev,ID3D11DeviceContext *ctx,ID3D11RenderTargetView *v,UINT input,unsigned eye) {
+    // Private synthetic fixture only. Sample inside the grid's right cyan bar.
+    if (!flag("STUB_PROXY") || frames%13 || (input!=1551 && input!=1344)) return true;
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=d.Height=d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+    d.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    d.Usage=D3D11_USAGE_STAGING; d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(dev->CreateTexture2D(&d,nullptr,&staging))) return false;
+    ComPtr<ID3D11Resource> res;
+    v->GetResource(&res);
+    D3D11_BOX box{752,672,0,753,673,1};
+    ctx->CopySubresourceRegion(staging.Get(),0,0,0,0,res.Get(),0,&box);
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&map))) return false;
+    auto c=static_cast<const unsigned char *>(map.pData);
+    if (c[0]<16 && c[1]>235 && c[2]>235) ++gridSeen[input==1344][eye];
+    else if (c[0]>25 && c[3]>230) ++cleanSeen[input==1344][eye];
+    ctx->Unmap(staging.Get(),0);
+    return true;
+}
+static bool StreamDraw(ID3D11Device *dev,ID3D11DeviceContext *ctx) {
+    if (!crop) {
+        constexpr char shader[]=R"(
+            Texture2D<float4> image : register(t0);
+            float4 main(float4 pos:SV_POSITION):SV_TARGET {
+                uint w,h;
+                image.GetDimensions(w,h);
+                return image.Load(int3(pos.xy*float2(w,h)/1344.0,0));
+            })";
+        ComPtr<ID3DBlob> code;
+        if (FAILED(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"main","ps_5_0",0,0,&code,nullptr)) ||
+            FAILED(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&streamShader))) return false;
+        auto create=[&](auto &v,UINT height,DXGI_FORMAT format) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=1344; d.Height=height; d.Format=format;
+            d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+            d.BindFlags=D3D11_BIND_RENDER_TARGET;
+            ComPtr<ID3D11Texture2D> t;
+            return SUCCEEDED(dev->CreateTexture2D(&d,nullptr,&t)) &&
+                   SUCCEEDED(dev->CreateRenderTargetView(t.Get(),nullptr,&v));
+        };
+        if (!create(crop,2048,DXGI_FORMAT_R16G16B16A16_FLOAT)) return false;
+        for (auto &v:views) if (!create(v,1344,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)) return false;
+        std::shuffle(slots,slots+6,std::mt19937(391));
+    }
+    ctx->PSSetShader(streamShader.Get(),nullptr,0);
+    // Both submissions are available. Change which eye draws first, independently
+    // of the rotation. Reuse an output across eyes in the negative control.
+    for (unsigned i=0;i<2;++i) {
+        const unsigned e=i^(frames&1), k=frames%3;
+        auto &s=images[e][k];
+        if (flag("STUB_MISSING") && e && s.size==1728) continue;
+        unsigned index=3*e+k;
+        if (flag("STUB_REUSE") && s.size==1728) index=k;
+        ctx->PSSetShaderResources(0,1,s.view.GetAddressOf());
+        ObserveProxy(ctx,e,s.size);
+        for (auto *v:{crop.Get(),views[slots[index]].Get()}) {
+            D3D11_VIEWPORT vp{0,0,1344,float(v==crop.Get()?s.size:1344),0,1};
+            ctx->OMSetRenderTargets(1,&v,nullptr);
+            ctx->RSSetViewports(1,&vp);
+            ctx->Draw(3,0);
+            ctx->Draw(3,0);
+            if (v!=crop.Get() && !CheckStreamPixel(dev,ctx,v,s.size,e)) return false;
+        }
+        ID3D11ShaderResourceView *empty=nullptr;
+        ctx->PSSetShaderResources(0,1,&empty);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    }
+    return true;
+}
 static EVRCompositorError Submit(EVREye eye,Texture_t *texture,VRTextureBounds_t *,EVRSubmitFlags) {
     auto failure=(EVRCompositorError)102;
     if ((unsigned)eye!=nextEye || !texture || !texture->handle || texture->eType!=ETextureType_TextureType_DirectX ||
@@ -58,16 +152,28 @@ static EVRCompositorError Submit(EVREye eye,Texture_t *texture,VRTextureBounds_t
     else if (left==src) return failure;
     D3D11_TEXTURE2D_DESC d{};
     src->GetDesc(&d);
-    if (d.ArraySize!=1 || d.Width!=d.Height || (d.Width!=1728 && d.Width!=(eye?1584:1488))) return failure;
+    if (flag("STUB_FSR")) {
+        if (d.ArraySize!=1 || d.Width!=1501 || d.Height!=1313 || !(d.BindFlags&D3D11_BIND_UNORDERED_ACCESS))
+            return failure;
+        nextEye=1-nextEye;
+        if (eye) ++frames;
+        return (EVRCompositorError)0;
+    }
+    if (d.ArraySize!=1 || d.Width!=d.Height) return failure;
+    if (flag("STUB_PROXY")) {
+        if (d.Width!=2016 && d.Width!=1551 && d.Width!=1344) return failure;
+    } else if (d.Width!=1728 && d.Width!=(eye?1584:1488)) return failure;
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> ctx;
     src->GetDevice(&dev);
     dev->GetImmediateContext(&ctx);
-    auto &s=images[eye];
+    bool link=flag("STUB_LINK");
+    auto &s=images[eye][link?frames%3:0];
     if (s.size!=d.Width) {
         s={};
         s.size=d.Width;
         d.MiscFlags=D3D11_RESOURCE_MISC_SHARED;
+        if (link) d.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         if (FAILED(dev->CreateTexture2D(&d,nullptr,&s.copy)) ||
             FAILED(dev->CreateShaderResourceView(s.copy.Get(),nullptr,&s.view))) return failure;
     }
@@ -78,11 +184,18 @@ static EVRCompositorError Submit(EVREye eye,Texture_t *texture,VRTextureBounds_t
         if (FAILED(dev->CreateTexture2D(&d,nullptr,&t)) || FAILED(dev->CreateRenderTargetView(t.Get(),nullptr,&output))) return failure;
     }
     ctx->CopyResource(s.copy.Get(),src);
+    if (link) {
+        if (eye && !StreamDraw(dev.Get(),ctx.Get())) return failure;
+        nextEye=1-nextEye;
+        if (eye) ++frames;
+        return (EVRCompositorError)0;
+    }
     ctx->OMSetRenderTargets(1,output.GetAddressOf(),nullptr);
     D3D11_VIEWPORT vp={(float)eye*192.f,0,192,192,0,1};
     if (flag("STUB_FULL")) { vp.TopLeftX=0; vp.Width=384; }
     ctx->RSSetViewports(1,&vp);
     if (!flag("STUB_DIRECT")) ctx->PSSetShaderResources(0,1,s.view.GetAddressOf());
+    ObserveProxy(ctx.Get(),eye,s.size);
     ctx->Draw(3,0);
     ctx->Draw(3,0);
     ID3D11ShaderResourceView *empty=nullptr;
@@ -98,13 +211,20 @@ extern "C" __declspec(dllexport) uint32_t VR_InitInternal2(EVRInitError *e,EVRAp
     sys.GetDXGIOutputInfo=[](int32_t *p){*p=0;};
     sys.GetStringTrackedDeviceProperty=[](TrackedDeviceIndex_t,ETrackedDeviceProperty,char *p,uint32_t n,ETrackedPropertyError *e) -> uint32_t {
         *e={};
+        if (flag("STUB_LINK") && n>=7 && !(flag("STUB_SWITCH") && frames>158)) {
+            memcpy(p,"vrlink",7);
+            return 7;
+        }
         if (!flag("STUB_DIRECT") || n<5) return 0;
         memcpy(p,"pico",5);
         return 5;
     };
     sys.GetEyeToHeadTransform=Eye;
     sys.GetProjectionRaw=[](EVREye,float *l,float *r,float *t,float *b){ *l=*t=-1; *r=*b=1; };
-    sys.GetRecommendedRenderTargetSize=[](uint32_t *w,uint32_t *h){*w=*h=3036;};
+    sys.GetRecommendedRenderTargetSize=[](uint32_t *w,uint32_t *h){
+        if (flag("STUB_PROXY")) { *w=*h=2016; return; }
+        *w=flag("STUB_FSR")?1501:3036; *h=flag("STUB_FSR")?1313:3036;
+    };
     sys.PollNextEvent=[](VREvent_t *ev,uint32_t) {
         if (!flag("STUB_QUIT") || frames<160) return false;
         ev->eventType=EVREventType_VREvent_Quit;
@@ -122,7 +242,7 @@ extern "C" __declspec(dllexport) uint32_t VR_InitInternal2(EVRInitError *e,EVRAp
         return flag("STUB_DASHBOARD") && frames>158;
     };
     cfg.GetBool=[](char *,char *key,EVRSettingsError *e) {
-        *e={}; return !strcmp(key,"showMirrorView") && flag("STUB_MIRROR");
+        *e={}; return !strcmp(key,"showMirrorView") && (flag("STUB_MIRROR") || (flag("STUB_OPEN") && frames>158));
     };
     cfg.GetFloat=[](char *,char *,EVRSettingsError *e) { *e={}; return 1.5f; };
     comp.WaitGetPoses=Wait;
@@ -141,7 +261,15 @@ extern "C" __declspec(dllexport) void *VR_GetGenericInterface(const char *name,E
     return nullptr;
 }
 extern "C" __declspec(dllexport) void VR_ShutdownInternal() {
+    if (scene && flag("STUB_PROXY"))
+        printf("Sampled reconstructed views L/R=%u/%u %u/%u\n",restored[0][0],restored[0][1],restored[1][0],restored[1][1]);
     output.Reset();
-    for (auto &s:images) s={};
+    if (scene && flag("STUB_PROXY") && flag("STUB_LINK"))
+        for (int p:{0,1}) printf("Stream pixels grid=%u/%u clean=%u/%u\n",
+            gridSeen[p][0],gridSeen[p][1],cleanSeen[p][0],cleanSeen[p][1]);
+    streamShader.Reset();
+    crop.Reset();
+    for (auto &v:views) v.Reset();
+    for (auto &row:images) for (auto &s:row) s={};
     scene=false;
 }

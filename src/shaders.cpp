@@ -25,9 +25,6 @@ BlobRef GetShaderBlob(int id)
     if (id < 0 || id >= SH_COUNT || n < 8 || memcmp(p, "VUSH", 4) != 0) return { nullptr, 0 };
     const uint32_t count = Read32(p + 4);
     if (count != (uint32_t)SH_COUNT || n < 8 + 8 * (size_t)count) {
-        static bool logged = false;
-        if (!logged) LOGE("the embedded shaders (%u) don't match this build (%d): run tools/shaders.sh", count, (int)SH_COUNT);
-        logged = true;
         return { nullptr, 0 };
     }
     const uint32_t off = Read32(p + 8 + 8 * id), size = Read32(p + 12 + 8 * id);

@@ -2,6 +2,27 @@
 
 **Live stereo validation is pending.** On 15 December 2026 the grid reached the PICO 4 Pro over Steam Link. PICO Connect showed no grid with VR View closed. Neither route produced a confirmed live pair. Keep both at Native 1.00× until the relevant route passes. The [hardware handoff](https://github.com/Taruu/vrupscale/blob/codex/vrupscale-next/docs/plans/2026-12-15-hardware-follow-up.md) records the measurements and next tests.
 
+## Full Frame FSR 1 on streamed headsets
+
+Use the extracted 0.7.3 package. Start SteamVR using the desired headset connection. Keep VRChat and the controller closed, dismiss the dashboard and close VR View. Use one launcher at a time. Esc stops the current test and leaves SteamVR running. Finish the scene before stopping SteamVR.
+
+1. Run **FSR1Check.cmd** (`StereoCheck.exe --fsr`). The scene owns the left and right textures, runs EASU and submits the full recommended dimensions. This works independently of whether SteamVR draws the submitted views. The proxy stays idle. A visible result establishes a path for this cooperative scene only.
+2. With the matching proxy installed, run **FSR1ProxyCheck.cmd** (`StereoCheck.exe --proxy-fsr`). Install or update while SteamVR is closed. This time the scene submits the reduced dimensions and the proxy requests full output. Only the proxy can supply the grid. A route without matching draws should show no grid.
+3. Record the route, whether both grid intervals appeared in each eye, clarity of the rings and line pairs during movement, any flicker and the return to Native. Keep the two results separate. Both checks save `stereo-*.txt` under `%LOCALAPPDATA%\VRUpscaleNext`. Neither changes the SteamVR scale, game profiles or PICO settings.
+
+| Seconds | Scene render size per axis | Intended display |
+|---|---|---|
+| 0–3 | Original recommendation | Native |
+| 3–6 | Original ÷ 1.30 | FSR 1 with grid |
+| 6–12 | Original ÷ 1.30 | FSR 1 with RCAS 0.30 |
+| 12–15 | Original ÷ 1.50 | FSR 1 with grid |
+| 15–22 | Original ÷ 1.50 | FSR 1 with RCAS 0.30 |
+| 22–25 | Original recommendation | Native |
+
+Each axis is rounded independently. The test accepts recommendations from 256 to 4096 pixels per axis. The first launcher records asynchronous GPU timings for the two clean FSR dispatches together. These exclude rendering, encoding and transport. The second counts recent matching texture bindings with spatial job activity. A binding can be shared by multiple draws and a requested job can be skipped for unchanged content. Only independently labeled inputs with the expected dimensions and paired timings can pass its stereo check. A zero exit code alone says only that the scene finished. Never use these results to trigger automatic scaling.
+
+OpenVR exposes the eye to the submitting application. In [driver direct mode](https://github.com/ValveSoftware/openvr/blob/master/docs/Driver_API_Documentation.md#ivrdriverdirectmodecomponent), the driver can receive per-eye texture handles and present layers itself. Opening a shared texture in the compositor does not mean the driver will sample a substituted compositor view. No general pre-encode extension for PICO Connect was verified.
+
 ## Standalone stereo check
 
 Start with Steam Link and no game. Use **Install / update** from this package with SteamVR closed. Close `vrupscale.exe` before the check, including any copy launched at SteamVR startup. Keep the SteamVR dashboard and **VR View** closed. Launch `StereoCheck.cmd` after SteamVR connects. The check keeps SteamVR running when it ends. To cancel, press Esc on the PC.

@@ -433,6 +433,7 @@ void TraceSpatial(DevState *ds, ID3D11DeviceContext *ctx, ID3D11Buffer *args,
                   int eye, bool fov, bool patch, bool fx, size_t bytes);
 void NoteEye(const OutSig &sig, const ViewEntry *ve, const LinkGeo &geo);
 void ResetMeasurements();
+void ResetTextureTable();
 uint32_t EyeEpoch();
 void NoteRegion(int side, UINT w, UINT h, UINT pw, UINT ph);
 void ControlTick();                  // caller holds g_workLock

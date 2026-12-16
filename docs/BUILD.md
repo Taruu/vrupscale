@@ -17,7 +17,7 @@ python tools/build.py --package
 python test/package.py --gpu
 ```
 
-`build\VRUpscaleNext-0.7.2-x64.zip` is the standard portable package. Extract it before running it. The DLL for installation is under `payload`. The self-test has its own DLL. Keep the executable and library layout intact. Running the controller directly from a development folder with `dxgi.dll` next to it is intended only for testing.
+`build\VRUpscaleNext-0.7.3-x64.zip` is the standard portable package. Extract it before running it. The DLL for installation is under `payload`. The self-test has its own DLL. Keep the executable and library layout intact. Running the controller directly from a development folder with `dxgi.dll` next to it is intended only for testing.
 
 Run `python tools/build.py --shaders --tests` after HLSL, constant-layout or permutation changes. Windows supplies `d3dcompiler_47.dll`. The build compiles 70 permutations to a temporary file before replacing `src\gen\shaders.bin`. The proxy uses embedded bytecode. `--dll` builds the proxy and harness, `--app` builds the controller, and the default builds both. Use a fresh build directory after changing compiler versions or compiler flags.
 
@@ -35,6 +35,7 @@ Run GPU tests sequentially. Do not have a live controller open during the integr
 | `python tools/build.py --tests --warp` then `python test/integration.py --warp` | Separate Microsoft WARP device for functional checks without requiring a hardware GPU. The Windows ZIP always uses its normal hardware test binary. |
 | `python test/package.py` | ZIP contents, x64 identity, SDK isolation, read-only preflight, mock install, uninstall and recovery |
 | `python test/package.py --gpu` | Those checks plus both D3D11 suites from the freshly extracted ZIP |
+| `python test/stereo_check.py --proxy` | Full Frame 1.30× and 1.50× through the proxy in the two-pass, direct and split fixtures. Omit the flag for the full scene suite. |
 | `python test/reports.py` | Offline ZIP checks, inconsistent dimensions, missing eyes, mixed jobs, malformed telemetry and missing trace data |
 | `python tools/measure.py regression` | Immediate and deferred D3D11 suites, including history, gaze, repeated frames and a second device |
 | `python tools/measure.py sweep` | Hybrid grid and matched controls at three scales and two processing areas |

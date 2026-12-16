@@ -710,6 +710,26 @@ void Channel::SendCommand(uint32_t cmd, uint32_t seconds)
     InterlockedIncrement((volatile LONG *)&sh_->commandSeq);
 }
 
+const VuTexInfo *RecentProxy(const VuStatus &st, DWORD now)
+{
+    const auto &c=st.current;
+    if (!c.enabled || c.mode!=kVuModeFsr || !c.referenceW || !c.referenceH || now-st.tick>700) return nullptr;
+    const auto factor=VuFactor(c);
+    const auto ow=c.targetW?c.targetW:(uint32_t)lround(c.referenceW*factor);
+    const auto oh=c.targetH?c.targetH:(uint32_t)lround(c.referenceH*factor);
+    const VuTexInfo *found=nullptr;
+    for (unsigned i=0;i<st.texCount && i<kVuMaxTex;++i) {
+        const auto &t=st.tex[i];
+        if (!t.upscaled || !t.lastSeenTick || now-t.lastSeenTick>700 || !t.w || !t.h ||
+            !t.outW || !t.outH || fabs(double(t.w)-c.referenceW)>16 || fabs(double(t.h)-c.referenceH)>16 ||
+            fabs(double(t.outW)-ow)>16 || fabs(double(t.outH)-oh)>16) continue;
+        if (found && (found->w!=t.w || found->h!=t.h || found->outW!=t.outW || found->outH!=t.outH))
+            return nullptr;
+        found=&t;
+    }
+    return found;
+}
+
 bool StatusIsLive(const VuStatus &st)
 {
     if (!st.pid) return false;

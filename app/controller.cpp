@@ -347,10 +347,21 @@ const Snapshot &Controller::Tick(bool compare)
         Send(profile,profile.enabled && st.appliedSeq==seq && !st.current.enabled && !st.current.scenePid);
         data.message=compare ? L"Comparison • original submission" :
             factor<=1.001f? L"Native size. SteamVR resolution unchanged." : L"Manual resolution. No SteamVR settings changed.";
+        if (!compare && scene.route!=StreamRoute::Unknown && profile.mode==kVuModeFsr && st.appliedSeq==seq &&
+            st.current.enabled && st.current.scenePid==scene.pid && st.current.sceneTag==Tag(scene.key) &&
+            (!st.eyes[0].w || !st.eyes[1].w)) {
+            const auto *route=scene.route==StreamRoute::Pico?L"PICO Connect":L"Steam Link";
+            if (scene.mirror!=0) data.message=L"Close VR View to check the headset path. SteamVR resolution unchanged.";
+            else if (auto t=RecentProxy(st,now))
+                data.message=Fmt(L"%s • FSR 1 texture %u×%u → %u×%u. Stereo unverified.",route,t->w,t->h,t->outW,t->outH);
+            else data.message=Fmt(L"%s • No recent matching FSR 1 texture. SteamVR resolution unchanged.",route);
+        }
         return data;
     }
-    if (scene.route!=StreamRoute::Unknown && scene.mirror==1) {
-        Pause(PauseCause::Mirror,L"Close SteamVR VR View to measure the headset stream. Automatic scaling paused.");
+    if (scene.route!=StreamRoute::Unknown && scene.mirror!=0) {
+        Pause(PauseCause::Mirror,scene.mirror==1 ?
+              L"Close SteamVR VR View to measure the headset stream. Automatic scaling paused." :
+              L"Could not verify VR View is closed. Automatic scaling paused.");
         return data;
     }
     if (scene.route!=StreamRoute::Unknown && !scene.appPercent) {
@@ -381,7 +392,14 @@ const Snapshot &Controller::Tick(bool compare)
     if (distinct) for (int i=0;i<2;++i) lastEye[i]=st.eyes[i].tick;
     if (phase==Measuring) {
         data.message=L"Measuring the original submission in both eyes…";
-        if (now-start>7000) { Pause(PauseCause::MissingPair,L"Could not identify both eyes. Resolution unchanged."); return data; }
+        if (now-start>7000) {
+            Pause(PauseCause::MissingPair,scene.route==StreamRoute::Pico ?
+                  L"PICO Connect • No stereo pair. The stream may bypass the proxy. Resolution unchanged." :
+                  scene.route==StreamRoute::SteamLink ?
+                  L"Steam Link • Could not label both inputs. Automatic scaling paused. Resolution unchanged." :
+                  L"Could not identify both eyes. Resolution unchanged.");
+            return data;
+        }
         if (!ack || !Fresh(st.eyes,now)) { stable=0; return data; }
         if (!distinct) return data;
         if (restoreW && (abs(int(restoreW)-int(st.eyes[0].w))>16 || abs(int(restoreH)-int(st.eyes[0].h))>16)) {
@@ -399,7 +417,7 @@ const Snapshot &Controller::Tick(bool compare)
         restoreW=restoreH=0;
         Scene confirmed=CurrentScene();
         if (confirmed.pid!=scene.pid || confirmed.key!=scene.key || confirmed.route!=scene.route ||
-            confirmed.mirror==1 || confirmed.appPercent!=scene.appPercent || confirmed.w!=scene.w || confirmed.h!=scene.h) {
+            (scene.route!=StreamRoute::Unknown && confirmed.mirror!=0) || confirmed.appPercent!=scene.appPercent || confirmed.w!=scene.w || confirmed.h!=scene.h) {
             Pause(PauseCause::OwnerChanged,L"Scene changed before the resolution request. Passthrough.");
             return data;
         }

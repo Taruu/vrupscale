@@ -124,6 +124,23 @@ int main()
         if (page==1) Text(SteamPath,L"SteamVR folder not found.");
         Capture(page==1?L"profiles.png":L"diagnostics.png");
     }
+    VuStatus sample{};
+    sample.tick=1000;
+    sample.current=DefaultSettings();
+    sample.current.enabled=1;
+    sample.current.referenceW=sample.current.referenceH=1551;
+    sample.texCount=1;
+    sample.tex[0]={1551,1551,1,29,2016,2016,1,950};
+    check(RecentProxy(sample,1000)==sample.tex && !sample.eyes[0].w && !sample.eyes[1].w,
+          "recent FSR binding does not assign an eye");
+    check(!RecentProxy(sample,1651),"old binding expires even if status is fresh");
+    sample.texCount=2;
+    sample.tex[1]={1552,1552,1,29,2018,2018,1,995};
+    check(!RecentProxy(sample,1000),"mixed dimensions cannot imply an FSR binding");
+    sample.tex[1].w=1344;
+    check(RecentProxy(sample,1000)==sample.tex,"ignore a smaller stream surface");
+    sample.current.enabled=0;
+    check(!RecentProxy(sample,1000),"passthrough ignores old FSR bindings");
     DestroyWindow(win);
     Gdiplus::GdiplusShutdown(token);
     return failures?1:0;

@@ -329,6 +329,16 @@ std::wstring ControlChannelName(bool realCompositor)
 
 bool ManagedScene() { return g_managed; }
 
+// Cached views only touch their existing row. Reset the table with the
+// classification generation, never on a change to RCAS or other uniforms.
+void ResetTextureTable()
+{
+    AcquireSRWLockExclusive(&g_ctlLock);
+    g_texN=0;
+    memset(g_texTab,0,sizeof(g_texTab));
+    ReleaseSRWLockExclusive(&g_ctlLock);
+}
+
 void ResetMeasurements()
 {
     ClearEyes();
@@ -662,9 +672,6 @@ void ControlTick()
                 s.temporalArea!=nc.temporalArea || s.gazeFollow!=nc.gazeFollow || s.gazeArea!=nc.gazeArea ||
                 s.processingArea!=nc.processingArea || s.sharpness!=nc.sharpness || s.fxaa!=nc.fxaa) {
                 ResetMeasurements();
-                AcquireSRWLockExclusive(&g_ctlLock);
-                g_texN = 0;
-                ReleaseSRWLockExclusive(&g_ctlLock);
             }
             if (s.scenePid!=nc.scenePid || s.sceneTag!=nc.sceneTag || g_requested!=s.mode)
                 LOGI("controller: profile %08x, SteamVR %s, %.1f Hz, requested %d, fallback %d",

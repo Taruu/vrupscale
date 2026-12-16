@@ -146,13 +146,13 @@ float4 PS(float4 screen:SV_Position) : SV_Target {
                SUCCEEDED(device->CreatePixelShader(pixel->GetBufferPointer(),pixel->GetBufferSize(),nullptr,&ps)) &&
                SUCCEEDED(device->CreateBuffer(&b,nullptr,&buffer));
     }
-    bool Make(Surface &s,UINT w,UINT h)
+    bool Make(Surface &s,UINT w,UINT h,UINT extraBind=0)
     {
         D3D11_TEXTURE2D_DESC d{};
         d.Width=s.w=w; d.Height=s.h=h;
         d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
         d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
-        d.BindFlags=D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        d.BindFlags=D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | extraBind;
         return SUCCEEDED(device->CreateTexture2D(&d,nullptr,&s.texture)) &&
                SUCCEEDED(device->CreateRenderTargetView(s.texture.Get(),nullptr,&s.view));
     }
@@ -172,7 +172,7 @@ float4 PS(float4 screen:SV_Position) : SV_Target {
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
     }
     // Readback is only used with the synthetic offline pose. Never read a live frame.
-    bool VerifyOffline(const Surface &s,double &center)
+    bool VerifyOffline(const Surface &s,double &center,bool expectGrid=false)
     {
         D3D11_TEXTURE2D_DESC d{};
         s.texture->GetDesc(&d);
@@ -196,7 +196,8 @@ float4 PS(float4 screen:SV_Position) : SV_Target {
         }
         ctx->Unmap(staging.Get(),0);
         center=core ? moment/(core*s.w) : 0;
-        return red>500 && blue>500 && white>10000 && !grid && core>100 && fabs(center-.5)<.02;
+        return red>500 && blue>500 && (expectGrid ? grid>1000 : !grid && white>10000) &&
+               core>100 && fabs(center-.5)<.02;
     }
 };
 } // namespace check

@@ -1,4 +1,4 @@
-// Native-only, standalone stereo check. No profile writes, SteamVR settings writes,
+// Standalone stereo check. No profile writes, SteamVR settings writes,
 // game attachments, dashboard overlays, or automatic runtime launch.
 #include "core.h"
 #include <algorithm>
@@ -19,6 +19,7 @@
 #pragma pop_macro("__WIN32")
 #include "check_renderer.h"
 #include "check_layout.h"
+#include "check_fsr.h"
 
 namespace check {
 constexpr unsigned tag=0x53544552; // STER
@@ -70,6 +71,21 @@ static int Offline(bool warp)
     }
     printf("PASS %s stereo target, independent textures, projected disparity %.5f, no debug grid\n",
            warp?"WARP":"D3D11",separation);
+    FsrScene fsr;
+    if (!fsr.Open(gpu,769,755)) { puts("FAIL FSR 1 resources"); return 1; }
+    for (int p:{0,1}) for (bool grid:{true,false}) {
+        for (int e:{1,0}) {
+            auto &eye=fsr.eyes[e];
+            gpu.Draw(eye.input[p],roomHead,optics[e],e);
+            fsr.Dispatch(gpu,e,p,grid?0.f:.3f,grid);
+            if (!gpu.VerifyOffline(eye.output,center[e],grid)) {
+                printf("FAIL FSR 1 readback preset=%d eye=%d grid=%d\n",p,e,grid);
+                return 1;
+            }
+        }
+        if (fabs(center[0]-center[1]-separation)>.002) { puts("FAIL FSR 1 disparity"); return 1; }
+    }
+    puts("PASS FSR 1 1.30x and 1.50x, odd output, reversed eyes, grid, RCAS and disparity");
     return 0;
 }
 
@@ -188,6 +204,9 @@ struct Control {
     app::Channel channel;
     uint32_t seq=0, pid=0, lastTick=0, samples=0, pairTicks=0, peakPairs=0, startJobs=0, jobs=0;
     bool enabled=false, tracing=false;
+    VuSettings requested{};
+    unsigned active[2]{},paired[2]{};
+    int scale=-1;
     DWORD sent=0;
     bool Connect() {
         VuStatus s{};
@@ -197,20 +216,30 @@ struct Control {
         startJobs=jobs=s.spatial;
         return true;
     }
-    void Enable(bool on) {
-        if (on==enabled) return;
+    void Enable(bool on,int preset=-1,bool grid=true,UINT width=0,UINT height=0) {
+        if (on==enabled && (!on || (scale==preset && requested.tint==grid))) return;
+        scale=preset;
         auto s=app::DefaultSettings();
         s.automatic=s.hotkeys=s.patch=s.pixelPercent=s.fxaa=0;
         s.mode=kVuModeFsr; s.upscaleFactor=1; s.sharpness=0;
         if (on) {
             s.scenePid=GetCurrentProcessId(); s.sceneTag=tag;
-            s.enabled=s.tint=1;
+            s.enabled=1; s.tint=grid;
             s.referenceW=s.referenceH=nativeSide;
+            if (scale>=0) {
+                s.upscaleFactor=kVuScaleFactor[scale+1];
+                s.temporalArea=s.sharpArea=1;
+                s.sharpness=grid?0.f:.30f;
+                s.targetW=width; s.targetH=height;
+                s.minWidth=s.referenceW=FsrScene::Reduced(width,scale);
+                s.minHeight=s.referenceH=FsrScene::Reduced(height,scale);
+            }
         }
+        requested=s;
         channel.Pulse();
         seq=channel.SendSettings(s);
         sent=GetTickCount(); enabled=on;
-        if (on && !tracing) { channel.SendCommand(kVuCmdTrace,12); tracing=true; }
+        if (on && !tracing) { channel.SendCommand(kVuCmdTrace,scale<0?12:19); tracing=true; }
     }
     bool Tick(RunLog &log,DWORD elapsed) {
         channel.Pulse();
@@ -219,12 +248,28 @@ struct Control {
         if (seq && s.appliedSeq!=seq) return GetTickCount()-sent<1500;
         if (!!s.current.enabled!=enabled ||
             (enabled && (s.current.scenePid!=GetCurrentProcessId() || s.current.sceneTag!=tag ||
-                         !s.current.tint || s.current.upscaleFactor!=1))) return false;
+                         s.current.tint!=requested.tint || s.current.upscaleFactor!=requested.upscaleFactor ||
+                         s.current.mode!=kVuModeFsr || s.current.sharpness!=requested.sharpness ||
+                         s.current.temporalArea!=requested.temporalArea))) return false;
         if (!enabled || s.tick==lastTick) return true;
         lastTick=s.tick;
+        const bool ran=s.spatial!=jobs;
         jobs=s.spatial;
         const auto &l=s.eyes[0],&r=s.eyes[1];
-        if (elapsed>=asymmetricEnd+800) {
+        if (scale>=0) {
+            // A recent matching bind plus job activity is useful even for ambiguous
+            // full targets. Neither the texture table nor its counts can prove stereo.
+            const auto &a=requested;
+            const auto *t=app::RecentProxy(s,GetTickCount());
+            if (ran && !a.tint && t && t->w==a.referenceW && t->h==a.referenceH &&
+                t->outW==a.targetW && t->outH==a.targetH) {
+                ++active[scale];
+                if (s.pairSamples && l.layout && l.layout==r.layout &&
+                    l.w==a.referenceW && r.w==l.w && l.h==a.referenceH && r.h==l.h &&
+                    l.outW==a.targetW && r.outW==l.outW && l.outH==a.targetH && r.outH==l.outH &&
+                    s.tick-l.tick<=700 && s.tick-r.tick<=700 && abs(int32_t(l.tick-r.tick))<120) ++paired[scale];
+            }
+        } else if (elapsed>=asymmetricEnd+800) {
             ++samples;
             if (l.w==nativeSide && r.w==nativeSide && l.h==nativeSide && r.h==nativeSide &&
                 l.layout && l.layout==r.layout && s.tick-l.tick<=700 && s.tick-r.tick<=700) ++pairTicks;
@@ -273,8 +318,11 @@ static int Probe()
     return 0;
 }
 
-static int Run(bool plain,RunLog &log)
+enum class Mode { Native, Plain, SceneFsr, ProxyFsr };
+static int Run(Mode mode,RunLog &log)
 {
+    const bool plain=mode==Mode::Plain, localFsr=mode==Mode::SceneFsr, proxyFsr=mode==Mode::ProxyFsr;
+    const bool proxy=!plain && !localFsr, sweep=proxyFsr || localFsr;
     log.Line("VRUpscale Next " VU_APP_VERSION "  |  Stereo Check");
     if (!app::IsSteamVRRunning()) { log.Line("Connect the headset and start SteamVR first. No game required."); return 2; }
     if (GetFileAttributesW((app::DataDir(false)+L"\\resolution.pending").c_str())!=INVALID_FILE_ATTRIBUTES) {
@@ -283,39 +331,61 @@ static int Run(bool plain,RunLog &log)
     Runtime vr;
     Renderer gpu;
     Surface target[2][2];
+    FsrScene fsr;
+    FsrTimer timer;
+    UINT w=0,h=0;
     Optics optics[2];
     Control control;
     CheckTraceWindow trace;
-    if (!plain && !control.Connect()) {
+    app::Channel monitor;
+    auto idle=[&]() {
+        if (!localFsr || !monitor.Open()) return !monitor.LayoutMismatch();
+        VuStatus s{};
+        return monitor.ReadStatus(s) && !s.current.enabled;
+    };
+    if (!idle()) { log.Line("Cannot confirm proxy passthrough. Close VRUpscale and retry."); return 2; }
+    if (proxy && !control.Connect()) {
         log.Line("Matching idle " VU_APP_VERSION " proxy unavailable. Check installation, close VRUpscale and wait for any active trace to finish.");
         return 2;
     }
     if (!vr.Load() || !vr.Open(false,log)) { log.Line("Cannot connect to the running OpenVR runtime."); return 2; }
     vr.Snapshot(log,"before");
     if (!vr.EmptyOrHome()) { log.Line("Another scene is active. Close the game first."); return 2; }
-    if (vr.Mirror()==1) { log.Line("Close SteamVR VR View first. The desktop mirror affects this measurement."); return 2; }
+    if (vr.Mirror()!=0) { log.Line("Close SteamVR VR View first. Could not confirm a closed mirror."); return 2; }
     if (vr.Quitting() || Interrupted()) return 3;
     vr.Close();
     if (!vr.Open(true,log)) { log.Line("OpenVR scene or compositor interface unavailable."); return 2; }
     int32_t adapter=-1;
     vr.sys->GetDXGIOutputInfo(&adapter);
     if (adapter<0 || !gpu.Open(adapter,false)) { log.Line("Could not open SteamVR's D3D11 adapter."); return 2; }
+    if (sweep) {
+        if (localFsr) timer.Open(gpu.device.Get());
+        vr.sys->GetRecommendedRenderTargetSize(&w,&h);
+        if (w<256 || h<256 || w>4096 || h>4096 || !fsr.Open(gpu,w,h,localFsr)) {
+            log.Line("Cannot allocate FSR 1 targets at the recommended size (256 to 4096 per axis).");
+            return 2;
+        }
+    }
     for (int i=0;i<2;++i) {
         auto &o=optics[i];
         o.eye=vr.sys->GetEyeToHeadTransform((EVREye)i);
         vr.sys->GetProjectionRaw((EVREye)i,&o.left,&o.right,&o.top,&o.bottom);
         if (!o.Valid()) { log.Line("Invalid headset projection."); return 2; }
         UINT marker=i?1584:1488;
-        if (!gpu.Make(target[0][i],marker,marker) || !gpu.Make(target[1][i],nativeSide,nativeSide)) {
+        if (!sweep && (!gpu.Make(target[0][i],marker,marker) || !gpu.Make(target[1][i],nativeSide,nativeSide))) {
             log.Line("Could not allocate the stereo targets."); return 2;
         }
     }
-    log.Line(plain ? "Plain rendering only. No controller writes." :
+    log.Line(localFsr ? "Scene-side Full Frame FSR 1 before OpenVR Submit. No proxy activation or resolution changes." :
+             proxyFsr ? "Compositor Full Frame FSR 1. Only this scene renders smaller. No SteamVR scale changes." :
+             plain ? "Plain rendering only. No controller writes." :
              "Look at the target. Clear for 3 s, yellow box and cyan grid for 19 s, then clear for 3 s.");
     log.Line("Close the dashboard and look forward. Esc ends only this check.");
-    log.Line("Input markers L=1488 R=1584, then both 1728. Scale stays at 1.00x.");
+    if (sweep) log.Line("Native, 1.30x, 1.50x, Native. Each FSR phase starts with a 3 s grid, then clean RCAS 0.30.");
+    else log.Line("Input markers L=1488 R=1584, then both 1728. Scale stays at 1.00x.");
     vr.Snapshot(log,"scene");
-    const bool link=vr.Route()=="Steam Link";
+    const auto route=vr.Route();
+    const bool link=route=="Steam Link";
     const DWORD waiting=GetTickCount();
     constexpr DWORD startupLimit=90000;
     DWORD lastHint=0;
@@ -330,6 +400,8 @@ static int Run(bool plain,RunLog &log)
     };
     DWORD start=0, nextCheck=0;
     unsigned submitted=0;
+    unsigned pairs[2]{};
+    int lastPhase=-1;
     HmdMatrix34_t anchor{};
     int result=3;
     while (!Interrupted()) {
@@ -354,8 +426,10 @@ static int Run(bool plain,RunLog &log)
                 // No proxy activation or submissions until the dashboard closes.
                 nextCheck=0; Sleep(50); continue;
             }
-            if (vr.Mirror()==1) { log.Line("VR View opened. Stopping to protect the measurement."); break; }
-            if (!plain && !control.Tick(log,submitted?now-start:0)) { log.Line("Proxy status changed or stopped responding."); break; }
+            if (vr.Mirror()!=0) { log.Line("VR View opened or unavailable. Stopping to protect the measurement."); break; }
+            if (vr.Route()!=route) { log.Line("Streaming route changed. Stopping."); break; }
+            if (!idle()) { log.Line("Proxy passthrough lost. Stopping."); break; }
+            if (proxy && !control.Tick(log,submitted?now-start:0)) { log.Line("Proxy status changed or stopped responding."); break; }
         }
         TrackedDevicePose_t pose{};
         auto err=vr.comp->WaitGetPoses(&pose,1,nullptr,0);
@@ -376,7 +450,7 @@ static int Run(bool plain,RunLog &log)
             anchor=Anchor(pose.mDeviceToAbsoluteTracking);
         }
         const DWORD elapsed=now-start;
-        if (!plain && control.enabled!=(elapsed>=warmup && elapsed<gridEnd)) {
+        if (mode==Mode::Native && control.enabled!=(elapsed>=warmup && elapsed<gridEnd)) {
             if (vr.apps->GetCurrentSceneProcessId()!=GetCurrentProcessId() || vr.overlay->IsDashboardVisible()) break;
             if (link && elapsed<gridEnd) trace.Start(app::DataDir(false)+L"\\frames.jsonl",GetTickCount());
             control.Enable(elapsed<gridEnd);
@@ -384,20 +458,63 @@ static int Run(bool plain,RunLog &log)
         }
         auto head=Multiply(anchor,pose.mDeviceToAbsoluteTracking);
         auto &eyes=target[elapsed<asymmetricEnd?0:1];
+        const int phase=elapsed<warmup?0:elapsed<6000?1:elapsed<12000?2:elapsed<15000?3:elapsed<gridEnd?4:5;
+        const int preset=phase>=3?1:0;
+        const bool reduced=sweep && phase>0 && phase<5;
+        const bool grid=phase==1 || phase==3;
+        if (sweep && lastPhase!=phase) {
+            if (proxyFsr) {
+                if (vr.apps->GetCurrentSceneProcessId()!=GetCurrentProcessId() || vr.overlay->IsDashboardVisible() ||
+                    vr.Route()!=route || vr.Mirror()!=0) break;
+                control.Enable(reduced,reduced?preset:-1,grid,w,h);
+            }
+            const auto &s=reduced?fsr.eyes[0].input[preset]:fsr.eyes[0].output;
+            std::ostringstream line;
+            line<<"ms="<<elapsed<<" "<<(reduced?(preset?"1.50x":"1.30x"):"Native")
+                <<" L/R render="<<s.w<<"x"<<s.h<<(proxyFsr?" requested proxy=":" submit=")<<w<<"x"<<h
+                <<" grid="<<grid<<" RCAS="<<(reduced && !grid?.30:0.);
+            log.Line(line.str());
+            lastPhase=phase;
+        }
         for (int e=0;e<2;++e) {
-            gpu.Draw(eyes[e],head,optics[e],e);
-            Texture_t texture{eyes[e].texture.Get(),ETextureType_TextureType_DirectX,EColorSpace_ColorSpace_Gamma};
+            auto &dst=sweep?fsr.eyes[e].output:eyes[e];
+            gpu.Draw(reduced?fsr.eyes[e].input[preset]:dst,head,optics[e],e);
+        }
+        if (reduced && localFsr) {
+            const bool timed=!grid && timer.Begin(gpu.ctx.Get(),preset);
+            for (int e=0;e<2;++e) fsr.Dispatch(gpu,e,preset,grid?0.f:.30f,grid);
+            if (timed) timer.End(gpu.ctx.Get());
+        }
+        for (int e=0;e<2;++e) {
+            auto &dst=proxyFsr && reduced?fsr.eyes[e].input[preset]:sweep?fsr.eyes[e].output:eyes[e];
+            Texture_t texture{dst.texture.Get(),ETextureType_TextureType_DirectX,EColorSpace_ColorSpace_Gamma};
             err=vr.comp->Submit((EVREye)e,&texture,nullptr,EVRSubmitFlags_Submit_Default);
             if (err) break;
         }
         gpu.ctx->Flush();
         if (err) { log.Line("OpenVR submission failed with code "+std::to_string((int)err)); break; }
         ++submitted;
+        if (reduced) ++pairs[preset];
     }
     bool stopped=control.StopAndConfirm();
     if (!stopped) { log.Line("Could not confirm passthrough. Controller heartbeat stopped."); result=4; }
     log.Line("Submitted stereo frames="+std::to_string(submitted));
-    if (!plain) {
+    if (localFsr) {
+        log.Line("Scene-side FSR 1 stereo submissions 1.30x="+std::to_string(pairs[0])+" 1.50x="+std::to_string(pairs[1]));
+        for (int p:{0,1}) {
+            std::ostringstream line;
+            line<<(p?"1.50x":"1.30x")<<" FSR 1 + RCAS paired GPU samples="<<timer.count[p]<<" mean_ms=";
+            if (timer.count[p]) line<<timer.ms[p]/timer.count[p]; else line<<"N/A";
+            log.Line(line.str());
+        }
+        if (!result && (!pairs[0] || !pairs[1] || lastPhase!=5 || FAILED(gpu.device->GetDeviceRemovedReason()))) result=4;
+    }
+    if (proxyFsr) {
+        for (int p:{0,1}) {
+            log.Line(std::string(p?"1.50x":"1.30x")+" matching proxy snapshots with job activity="+
+                     std::to_string(control.active[p])+" paired="+std::to_string(control.paired[p]));
+        }
+    } else if (proxy) {
         log.Line("Measured both inputs in "+std::to_string(control.pairTicks)+" of "+std::to_string(control.samples)+
                  " steady snapshots. Peak paired GPU samples="+std::to_string(control.peakPairs));
         if (!result && control.jobs==control.startJobs) {
@@ -419,8 +536,12 @@ static int Run(bool plain,RunLog &log)
     if (result==0) vr.Snapshot(log,"end");
     vr.Close();
     if (result) log.Line("Check stopped early.");
+    else if (localFsr) log.Line("Scene-side FSR 1 complete. Confirm both grid intervals in each eye. Game proxy routing untested.");
+    else if (proxyFsr) log.Line(control.paired[0]>=3 && control.paired[1]>=3 ?
+        "Both FSR 1 scales measured. Confirm both grid intervals in each eye." :
+        "FSR 1 proxy stereo INCONCLUSIVE. Keep automatic scaling off. Verify both grid intervals in each eye.");
     else if (plain) log.Line("Plain scene complete. SteamVR is left running.");
-    else if (control.jobs==control.startJobs || control.pairTicks<3)
+    else if (control.jobs==control.startJobs || control.pairTicks<3 || !control.peakPairs)
         log.Line("Scene complete. VRUpscale stereo check INCONCLUSIVE. SteamVR is left running.");
     else log.Line("Check complete. Both inputs measured. Confirm the grid in each eye. SteamVR is left running.");
     return result;
@@ -433,8 +554,11 @@ int wmain(int argc,wchar_t **argv)
     if (argc==2 && !wcscmp(argv[1],L"--offline")) return check::Offline(true);
     if (argc==2 && !wcscmp(argv[1],L"--offline-gpu")) return check::Offline(false);
     if (argc==2 && !wcscmp(argv[1],L"--probe")) return check::Probe();
-    bool plain=argc==2 && !wcscmp(argv[1],L"--plain");
-    if (argc!=1 && !plain) { puts("StereoCheck.exe [--probe | --plain | --offline | --offline-gpu]"); return 2; }
+    auto mode=check::Mode::Native;
+    if (argc==2 && !wcscmp(argv[1],L"--plain")) mode=check::Mode::Plain;
+    else if (argc==2 && !wcscmp(argv[1],L"--fsr")) mode=check::Mode::SceneFsr;
+    else if (argc==2 && !wcscmp(argv[1],L"--proxy-fsr")) mode=check::Mode::ProxyFsr;
+    else if (argc!=1) { puts("StereoCheck.exe [--probe | --plain | --fsr | --proxy-fsr | --offline | --offline-gpu]"); return 2; }
     HANDLE owner=CreateMutexW(nullptr,TRUE,L"Local\\VRUpscaleNext.controller");
     if (!owner || GetLastError()==ERROR_ALREADY_EXISTS) {
         puts("Close VRUpscale or the previous check first. No settings changed.");
@@ -443,7 +567,7 @@ int wmain(int argc,wchar_t **argv)
     }
     SetConsoleCtrlHandler(check::Stop,TRUE);
     check::RunLog log;
-    int result=check::Run(plain,log);
+    int result=check::Run(mode,log);
     if (result!=2) log.Save();
     ReleaseMutex(owner); CloseHandle(owner);
     return result;

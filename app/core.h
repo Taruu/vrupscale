@@ -77,6 +77,9 @@ private:
 
 // Status is live if the DLL's process exists and published recently.
 bool StatusIsLive(const VuStatus &st);
+// A recent texture binding is useful for spatial diagnostics even on a
+// separate full target. It never certifies either eye or a resolution change.
+const VuTexInfo *RecentProxy(const VuStatus &st, DWORD now);
 const wchar_t *FormatLabel(uint32_t dxgiFormat);
 
 std::wstring Widen(const char *s);
