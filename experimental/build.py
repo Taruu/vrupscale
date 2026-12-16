@@ -1,5 +1,5 @@
 """Build the separate D3D11 image-only test lab. Does not install into SteamVR."""
-import argparse, concurrent.futures, os, re, shutil, subprocess as sp
+import argparse, concurrent.futures, os, re, shutil, subprocess as sp, sys
 from pathlib import Path
 src=Path(__file__).resolve().parent
 repo=src.parent
@@ -10,7 +10,8 @@ compiler=repo/'build/toolchain/mingw64/bin'
 if compiler.exists():
     os.environ['PATH']=str(compiler)+os.pathsep+os.environ['PATH']
 p=argparse.ArgumentParser(description=__doc__)
-p.add_argument('backend',choices=['inputs','control','depth','check-geometry','fsr2','dlss','check-dlss','check-fsr2','trt','check-trt'])
+p.add_argument('backend',choices=['inputs','control','depth','check-geometry','check-direct','check-pico','fsr2','dlss','check-dlss','check-fsr2','trt','check-trt'])
+p.add_argument('--openvr-driver',type=Path,help='For check-direct or check-pico, directory containing Valve openvr_driver.h')
 p.add_argument('--fsr2',type=Path,default=sdk/'FidelityFX-FSR2-DX11',help='Path to community port source tree')
 p.add_argument('--dlss',type=Path,default=sdk/'DLSS',help='Path to licensed NVIDIA DLSS SDK')
 p.add_argument('--ngx-lib',type=Path,help='Path to licensed x64 MSVC static NGX library')
@@ -20,6 +21,12 @@ p.add_argument('--trt-dir',type=Path,default=sdk/'tensorrt',help='TensorRT 10 in
 p.add_argument('--trt-lib',type=Path,help='MSVC x64 nvinfer_10.lib for the optional companion DLL')
 p.add_argument('--cuda-path',type=Path,default=os.getenv('CUDA_PATH'),help='CUDA toolkit root for the companion DLL')
 args=p.parse_args()
+if args.backend=='check-pico' and not args.openvr_driver:
+    args.openvr_driver=sdk/'openvr-2.0.10'
+if args.openvr_driver:
+    if args.backend not in ('check-direct','check-pico'): p.error('--openvr-driver requires check-direct or check-pico')
+    args.openvr_driver=args.openvr_driver.resolve()
+    if not (args.openvr_driver/'openvr_driver.h').is_file(): p.error('Missing openvr_driver.h')
 args.trt_dir=args.trt_dir.resolve()
 if args.trt_lib: args.trt_lib=args.trt_lib.resolve()
 if args.cuda_path: args.cuda_path=args.cuda_path.resolve()
@@ -45,6 +52,44 @@ cxx=os.getenv('CXX','g++')
 flags=['-std=c++17','-DNOMINMAX','-D_WIN32_WINNT=0x0A00','-O2','-Wall','-Wno-unknown-pragmas',
        '-D__USE_MINGW_ANSI_STDIO=1','-include','cstdint','-include','locale','-include','windows.h']
 libs=['-static','-ld3d11','-ld3dcompiler','-ldxguid','-luuid','-lversion']
+if args.backend in ('check-direct','check-pico'):
+    # The assembler embeds the release shader pack using a repository-relative path.
+    os.chdir(repo)
+    if args.backend=='check-pico':
+        import hashlib
+        header=(args.openvr_driver/'openvr_driver.h').read_bytes().replace(b'\r\n',b'\n')
+        if hashlib.sha256(header).hexdigest()!='ef8aaf559c502ba0f8ed55d36e180b18f5b9ab8b59fa718b89a0b9c86fe4aff1':
+            p.error('PICO build 86341169 needs Valve OpenVR 2.0.10, direct mode 008')
+        # Microsoft x64 C++ methods use (this, return_buffer) when returning a
+        # large struct. MinGW GCC emits (return_buffer, this). Spell out the
+        # hidden argument for the sole such callback on our forwarded interfaces.
+        # The supplied SDK remains intact. Compile both sides of the test with
+        # the same explicit Windows interface, guarded by its exact revision.
+        old=b'virtual DriverPose_t GetPose() = 0;'
+        new=b'virtual DriverPose_t *GetPose(DriverPose_t *result) = 0;'
+        if header.count(old)!=1: p.error('Unexpected tracked device GetPose signature')
+        abi=out/'pico-abi'
+        abi.mkdir(exist_ok=True)
+        (abi/'openvr_driver.h').write_bytes(header.replace(old,new))
+        args.openvr_driver=abi
+    if args.openvr_driver: flags+=['-DCHECK_OPENVR_LAYER','-isystem',args.openvr_driver]
+    exe=out/'check-direct.exe'
+    run(cxx,'-c','src/shader_pack.S','-o',out/'direct-pack.o')
+    direct=['src/shaders.cpp',out/'direct-pack.o','-static','-ld3d11','-ldxgi','-ldxguid','-luuid','-Wl,--no-insert-timestamp']
+    run(cxx,*flags,src/'direct_fsr_test.cpp','-o',exe,*direct)
+    run(exe)
+    if args.backend=='check-pico':
+        test=out/'pico-test.exe'
+        run(cxx,*flags,src/'pico_test.cpp','-o',test,*direct)
+        run(test)
+        folder=out/'pico-session'
+        folder.mkdir(exist_ok=True)
+        # GNU ld derives the preferred DLL base from the output path. Use the
+        # same relative path in a checkout and in an extracted source package.
+        dll=(folder/'driver_pico.dll').relative_to(repo)
+        run(cxx,*flags,'-shared','-s',src/'pico_driver.cpp','-o',dll,*direct,'-lshell32')
+        run(sys.executable,src/'pico_package.py',folder)
+    raise SystemExit(0)
 nvof_msvc=[]
 if args.cuda or args.backend.endswith("trt"):
     from stereo_kernel import kernel
