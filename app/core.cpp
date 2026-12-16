@@ -70,9 +70,9 @@ std::wstring PayloadPath()
 
 // ---- settings ---------------------------------------------------------------------------------
 
-VuSettings DefaultSettings()
+Profile DefaultSettings()
 {
-    VuSettings s = {};
+    Profile s = {};
     VuPreset(s, kVuModeFsr);
     s.automatic = 1;
     s.logLevel = 1;
@@ -137,7 +137,7 @@ static int32_t FxaaFromText(const std::wstring &v)
     return fx<0 ? 0 : fx;
 }
 
-bool LoadSettings(const std::wstring &p, VuSettings &s, bool *adjusted)
+bool LoadSettings(const std::wstring &p, Profile &s, bool *adjusted)
 {
     if (adjusted) *adjusted = false;
     s = DefaultSettings();
@@ -148,6 +148,8 @@ bool LoadSettings(const std::wstring &p, VuSettings &s, bool *adjusted)
     IniBool(p, L"upscale", L"automatic", s.automatic);
     IniBool(p, L"upscale", L"patch", s.patch);
     IniInt(p, L"upscale", L"pixelPercent", s.pixelPercent);
+    IniInt(p, L"upscale", L"renderPercent", s.renderPercent);
+    if (s.renderPercent<12 || s.renderPercent>100) s.renderPercent=0;
     IniInt(p, L"upscale", L"debugView", s.debugView);
     IniFloat(p, L"eyes", L"processingArea", s.processingArea);
     IniFloat(p, L"upscale", L"upscaleFactor", s.upscaleFactor);
@@ -204,7 +206,7 @@ bool LoadSettings(const std::wstring &p, VuSettings &s, bool *adjusted)
     return true;
 }
 
-static bool WriteProfile(const std::wstring &p, VuSettings s)
+static bool WriteProfile(const std::wstring &p, Profile s)
 {
     VuValidate(s);
     if (!FileExists(p)) {
@@ -227,6 +229,7 @@ static bool WriteProfile(const std::wstring &p, VuSettings s)
     put(L"upscale", L"automatic", s.automatic ? L"1" : L"0");
     put(L"upscale", L"patch", s.patch ? L"1" : L"0");
     put(L"upscale", L"pixelPercent", std::to_wstring(s.pixelPercent));
+    put(L"upscale", L"renderPercent", std::to_wstring(s.renderPercent));
     put(L"upscale", L"debugView", std::to_wstring(s.debugView));
     put(L"eyes", L"processingArea", Fmt(L"%.2f", s.processingArea));
     put(L"temporal", L"clipGamma", Fmt(L"%.2f", s.clipGamma));
@@ -272,7 +275,7 @@ static bool WriteProfile(const std::wstring &p, VuSettings s)
     return ok;
 }
 
-bool SaveSettings(const std::wstring &p, const VuSettings &s)
+bool SaveSettings(const std::wstring &p, const Profile &s)
 {
     if (p.empty()) return false;
     const auto tmp = p + Fmt(L".%lu.%lu.tmp", GetCurrentProcessId(), GetCurrentThreadId());
@@ -282,10 +285,10 @@ bool SaveSettings(const std::wstring &p, const VuSettings &s)
     return false;
 }
 
-bool SameSettings(const VuSettings &a, const VuSettings &b)
+bool SameSettings(const Profile &a, const Profile &b)
 {
     auto feq = [](float x, float y) { return fabsf(x - y) < 0.004f; };
-    if (a.logLevel!=b.logLevel || a.automatic != b.automatic || a.patch != b.patch || a.pixelPercent != b.pixelPercent ||
+    if (a.renderPercent!=b.renderPercent || a.logLevel!=b.logLevel || a.automatic != b.automatic || a.patch != b.patch || a.pixelPercent != b.pixelPercent ||
         a.debugView != b.debugView || !feq(a.processingArea, b.processingArea) || a.enabled != b.enabled || a.mode != b.mode || !feq(a.upscaleFactor, b.upscaleFactor) ||
         a.fastHistory != b.fastHistory || a.bilinearEdges != b.bilinearEdges || a.gazeFollow != b.gazeFollow ||
         a.gazeShow != b.gazeShow || fabsf(a.gazeOffset[0] - b.gazeOffset[0]) > 0.0002f ||
@@ -310,7 +313,7 @@ const wchar_t *ModeLabel(int mode)
 
 }
 
-bool SetSettingByName(VuSettings &s, const std::wstring &key, const std::wstring &v)
+bool SetSettingByName(Profile &s, const std::wstring &key, const std::wstring &v)
 {
     wchar_t *end;
     const float f = (float)wcstod(v.c_str(), &end);
@@ -333,6 +336,10 @@ bool SetSettingByName(VuSettings &s, const std::wstring &key, const std::wstring
     }
     else if (key == L"patch") s.patch = b;
     else if (key == L"processingArea") s.processingArea = f;
+    else if (key == L"renderPercent") {
+        if (v.empty() || !isfinite(f) || *end || truncf(f)!=f || (f!=0 && (f<12 || f>100))) return false;
+        s.renderPercent=(int)f;
+    }
     else if (key == L"debugView" || key == L"pixelPercent") {
         if (v.empty() || !isfinite(f) || *end || f < 0 || f > 100 || truncf(f) != f ||
             (key==L"pixelPercent" ? f>0 && f<12 : f>3)) return false;

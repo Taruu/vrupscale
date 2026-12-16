@@ -34,7 +34,7 @@ std::wstring ProfilePath(const std::string &key)
 
 // Only a file for this scene may supply its opt-in. The CLI and live
 // controller inherit the same disabled defaults when a profile is first used.
-void LoadProfileOrDefaults(const std::wstring &path,VuSettings &profile)
+void LoadProfileOrDefaults(const std::wstring &path,Profile &profile)
 {
     if (path.empty()) {profile=DefaultSettings(); return;}
     if (!LoadSettings(path,profile)) {
@@ -143,14 +143,15 @@ static bool Fresh(const VuEye pair[2], DWORD now)
     return abs((int32_t)(pair[0].tick-pair[1].tick))<120;
 }
 
-bool VerifiedPair(const VuEye before[2], const VuEye after[2], float factor, DWORD now)
+bool VerifiedPair(const VuEye before[2], const VuEye after[2], const Profile &profile, DWORD now)
 {
+    const double factor=1./sqrt(RenderRatio(profile));
     if (!Fresh(after,now) || !(factor>1)) return false;
     for (int i=0;i<2;++i) {
         const auto &a=before[i], &b=after[i];
         if (b.w>=a.w || b.h>=a.h ||
             fabs(b.w*factor-a.w)>16 || fabs(b.h*factor-a.h)>16 ||
-            fabs(double(b.outW)-a.w)>16 || fabs(double(b.outH)-a.h)>16) return false;
+            fabs(double(b.outW)-OutputAxis(a.w,profile))>16 || fabs(double(b.outH)-OutputAxis(a.h,profile))>16) return false;
     }
     return true;
 }
@@ -266,7 +267,7 @@ const Snapshot &Controller::Tick(bool compare)
     const auto path=ProfilePath(scene.key);
     uint64_t m=Modified(path);
     bool reload=changed || m!=stamp;
-    VuSettings profile=data.profile;
+    Profile profile=data.profile;
     if (reload) {
         LoadProfileOrDefaults(path,profile);
         stamp=m;
@@ -286,7 +287,7 @@ const Snapshot &Controller::Tick(bool compare)
         (scene.w!=data.scene.w || scene.h!=data.scene.h || scene.appPercent!=data.scene.appPercent);
     const bool restart=changed || newReference || (phase==Paused && data.cause==PauseCause::Mirror && scene.mirror==0) ||
                        data.profile.enabled!=profile.enabled || data.profile.automatic!=profile.automatic ||
-                       VuPixelRatio(data.profile)!=VuPixelRatio(profile);
+                       RenderRatio(data.profile)!=RenderRatio(profile) || VuFactor(data.profile)!=VuFactor(profile);
     connected=data.live=live;
     process=st.pid;
     data.status=st;
@@ -337,7 +338,8 @@ const Snapshot &Controller::Tick(bool compare)
     channel.Pulse();
     if (now-st.tick > 1500) { Pause(PauseCause::Stale,L"Compositor stopped responding."); return data; }
     const float factor=VuFactor(profile);
-    bool automatic=profile.automatic && factor>1.001f;
+    const float renderRatio=RenderRatio(profile);
+    bool automatic=profile.automatic && renderRatio<.999f;
     if (automatic && conflict) {
         Pause(PauseCause::ExternalEdit,L"External edit preserved. Use manual resolution or restart to re-enable automatic changes.");
         return data;
@@ -421,7 +423,7 @@ const Snapshot &Controller::Tick(bool compare)
             Pause(PauseCause::OwnerChanged,L"Scene changed before the resolution request. Passthrough.");
             return data;
         }
-        auto r=SetGlobalResolution(scene.key.c_str(),{false,VuPixelRatio(profile)});
+        auto r=SetGlobalResolution(scene.key.c_str(),{false,renderRatio});
         ownScale=ResolutionPending();
         if (!r.ok) { Pause(PauseCause::ApplyFailed,r.error); return data; }
         AppLog("resolution requested",Tag(scene.key));
@@ -431,15 +433,15 @@ const Snapshot &Controller::Tick(bool compare)
         stable=0;
         ack=false;
     }
-    profile.targetW=data.original[0].w;
-    profile.targetH=data.original[0].h;
+    profile.targetW=OutputAxis(data.original[0].w,profile);
+    profile.targetH=OutputAxis(data.original[0].h,profile);
     profile.minWidth=std::min(profile.minWidth, (int)floorf(profile.targetW/factor)-16);
     profile.minHeight=std::min(profile.minHeight, (int)floorf(profile.targetH/factor)-16);
     if (phase==Running) profile.enabled=!compare;
     Send(profile);
     if (now-check>1000) {
         check=now;
-        auto r=SetGlobalResolution(scene.key.c_str(),{false,VuPixelRatio(profile),true});
+        auto r=SetGlobalResolution(scene.key.c_str(),{false,renderRatio,true});
         if (!r.ok) { Pause(PauseCause::SettingsChanged,r.error); return data; }
     }
     if (compare && phase==Running) {
@@ -447,7 +449,7 @@ const Snapshot &Controller::Tick(bool compare)
         start=now;
         return data;
     }
-    bool ok=ack && st.appliedSeq==seq && VerifiedPair(data.original,st.eyes,factor,now);
+    bool ok=ack && st.appliedSeq==seq && VerifiedPair(data.original,st.eyes,profile,now);
     stable=ok ? stable+(distinct?1:0) : 0;
     if (stable>=2 && ok) {
         phase=Running;

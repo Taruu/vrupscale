@@ -6,6 +6,8 @@ Use UTC (UTC+00:00) for all notes, reports, log timestamps and dated filenames. 
 
 ## Start here · 0.7.3 on 16 December
 
+The controller now stores an independent `renderPercent` in the profile. Zero preserves linked scaling. The idle GUI previews an example only. Private SteamVR tests confirmed 25% input stayed at 600 × 650 when changing output from 900 × 975 to 1200 × 1300. Hardware game verification is still pending. The previous ZIP hash in the headset report predates these GUI changes.
+
 The two-pass Steam Link reproduction and the PICO no-draw control are in [the stub](../../test/stub/scene.cpp) and [the scene suite](../../test/stereo_check.py). See [the software results](2026-12-16-fsr1.md). Read the [hardware guide](../HARDWARE.md) before the next test. Keep the existing 0.7.2 headset observations separate.
 
 1. **FSR1Check.cmd passed on PICO Connect and Steam Link** at 1.30× and 1.50×. The tester confirmed both intervals in both eyes and the return to clear output on PICO Connect and on the Steam Link repeat. This path reconstructs only the test scene before OpenVR submission.

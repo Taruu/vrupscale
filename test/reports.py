@@ -38,6 +38,10 @@ info='connected=1\nrequested=hybrid\nactive=hybrid\nhooks=1\nmixedEyes=0\n'
 eyes=''.join(f'eye{i}=1662x1662->2160x2160 visible 864x864 work 1088x1088\n' for i in range(2))
 pair=empty|{'controller.txt':session,'status.txt':info+eyes}
 summary=check('verified stereo',pair,0,'--require-stereo')
+independent=pair|{'controller.txt':session.replace('59.172','25')+'requestedUpscaleFactor=1.500\n',
+                  'status.txt':info+eyes.replace('1662','1080').replace('2160','1620')}
+check('independent input and output',independent,0,'--require-reduction')
+check('incorrect output factor',independent|{'status.txt':independent['status.txt'].replace('1620','2160')},1)
 assert summary.count(b'59.20% input pixels')==2
 check('inconsistent sizes',pair|{'status.txt':info+eyes.replace('1662','1920',1)},1)
 check('missing eye',pair|{'status.txt':info+eyes.splitlines()[0]},1)

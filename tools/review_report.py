@@ -121,7 +121,13 @@ def review(path,require_stereo=False,require_trace=False,require_reduction=False
                     pct=100*w*h/(tw*th)
                     line+=f', original {tw}x{th} ({pct:.2f}% input pixels)'
                     requested=number(control.get('requestedPixelPercent'))
-                    if verified and (not requested or requested<=0 or requested>=100 or abs(ow-tw)>16 or abs(oh-th)>16 or
+                    # Old reports always reconstructed to the original dimensions.
+                    scale=number(control.get('requestedUpscaleFactor')) if 'requestedUpscaleFactor' in control else None
+                    if verified and 'requestedUpscaleFactor' in control and (not scale or not 1<=scale<=3):
+                        warnings.append('Invalid requested upscale factor.')
+                    output_ratio=scale*math.sqrt(requested/100) if scale and requested and requested>0 else 1
+                    if verified and (not requested or requested<=0 or requested>=100 or
+                                     abs(ow-round(tw*output_ratio))>16 or abs(oh-round(th*output_ratio))>16 or
                                      w>=tw or h>=th or abs(w*math.sqrt(100/requested)-tw)>16 or
                                      abs(h*math.sqrt(100/requested)-th)>16):
                         warnings.append(f'Eye {i} does not match the verified reduction.')

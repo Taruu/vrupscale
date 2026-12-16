@@ -137,7 +137,7 @@ static int CommandLine(int argc,wchar_t **argv)
     if ((install && uninstall) || (explicitPath && !key.empty())) return 2;
     if ((install || restore || run) && !OwnController()) return 3;
     // Reject invalid settings before installation or restoration can mutate files.
-    VuSettings settings{};
+    Profile settings{};
     wstring profilePath;
     if (!sets.empty()) {
         if(key.empty() && !explicitPath && g_channelName==VU_CONTROL_NAME && IsSteamVRRunning()) key=CurrentScene().key;
@@ -223,7 +223,7 @@ static int CommandLine(int argc,wchar_t **argv)
 
 namespace {
 enum Id {
-    Tabs=101, SceneName, State, Enable, Algorithm, Scale, Auto, Area, Size, Sharp, Compare, Advanced,
+    Tabs=101, SceneName, State, Enable, Algorithm, Render, Scale, Auto, Area, Size, Sharp, Compare, Advanced,
     Patch, Processing, Fx, Moving, Tolerance, Weight, Debug, Tint, Show, Calibrate, Reset, Hint, Dimensions,
     Profiles, ApplyProfile, ProfileEnable, ProfileText, SteamPath, InstallBtn, RemoveBtn, RestoreBtn,
     Diagnostics, Trace, Export, ResetHist, Result, Product, Trial, TraceStop, StartTitle, StartSteps, GoProfiles, LogLevel, OpenFolder, Label=300
@@ -237,7 +237,7 @@ HANDLE stopEvent,thread;
 volatile LONG comparing=0;
 constexpr UINT WM_SNAPSHOT=WM_APP+2;
 Snapshot view{};
-VuSettings config{};
+Profile config{}, preview=DefaultSettings();
 std::vector<std::pair<int,int>> widgets;
 std::vector<std::string> keys;
 wstring root;
@@ -336,7 +336,7 @@ void RefreshList()
     EnableWindow(Item(ApplyProfile),!keys.empty());
     EnableWindow(Item(ProfileEnable),!keys.empty());
     if(!keys.empty()) {
-        VuSettings p;
+        Profile p;
         LoadSettings(ProfilePath(keys[0]),p);
         CheckDlgButton(win,ProfileEnable,p.enabled);
     }
@@ -365,6 +365,7 @@ void InstallState()
     EnableWindow(Item(RemoveBtn),info.ours);
 }
 
+constexpr int renderPixels[]={0,100,80,70,60,50,45,40,35,30,25,20,16,12};
 void Init()
 {
     auto face=[](int n,int weight) {
@@ -382,8 +383,11 @@ void Init()
     Button(0,Enable,L"Enable for this game",24,136,208,true);
     Button(0,Auto,L"Automatic resolution",240,136,210,true);
     Button(0,Compare,L"Bypass upscaling",462,136,185,true);
-    Combo(0,Algorithm,L"Reconstruction",24,181,292,{L"Temporal",L"FSR 1",L"Bilinear",L"Hybrid  ·  preview",L"FSR 2  ·  unavailable",L"DLSS SR  ·  unavailable"});
-    Combo(0,Scale,L"Render scale",340,181,316,{L"Native  ·  100%",L"Ultra Quality  ·  1.30×  /  59.2%",L"Quality  ·  1.50×  /  44.4%",L"Balanced  ·  1.72×",L"Performance  ·  2.00×",L"50% of pixels",L"70% of pixels"});
+    Combo(0,Render,L"Real render · pixels",24,181,192,{L"Match upscale"});
+    for (int percent:renderPixels) if (percent)
+        SendMessageW(Item(Render),CB_ADDSTRING,0,(LPARAM)Fmt(L"%d%%",percent).c_str());
+    Combo(0,Scale,L"Upscale level",232,181,202,{L"1.00×  ·  Native",L"1.30×  ·  Ultra Quality",L"1.50×  ·  Quality",L"1.72×  ·  Balanced",L"2.00×  ·  Performance"});
+    Combo(0,Algorithm,L"Reconstruction",450,181,206,{L"Temporal",L"FSR 1",L"Bilinear",L"Hybrid  ·  preview",L"FSR 2  ·  unavailable",L"DLSS SR  ·  unavailable"});
     LabelAt(0,Hint,L"",24,240,632,39);
     Combo(0,Area,L"Region",24,286,215,{L"Full frame",L"Fixed center",L"Follow gaze"});
     Combo(0,Size,L"Visible per axis",255,286,184,{});
@@ -434,14 +438,30 @@ template<size_t N> int Find(const float (&a)[N],float f)
     return -1;
 }
 
+// Keep exact custom CLI values and legacy percentage profiles visible.
+void SelectValue(int id,int index,int count,const wstring &custom)
+{
+    HWND c=Item(id);
+    if (SendMessageW(c,CB_GETDROPPEDSTATE,0,0)) return;
+    if (SendMessageW(c,CB_GETCOUNT,0,0)>count) {
+        if (index<0 && SendMessageW(c,CB_FINDSTRINGEXACT,-1,(LPARAM)custom.c_str())==count) {
+            Sel(id,count);
+            return;
+        }
+        SendMessageW(c,CB_DELETESTRING,count,0);
+    }
+    if (index<0) index=(int)SendMessageW(c,CB_ADDSTRING,0,(LPARAM)custom.c_str());
+    Sel(id,index);
+}
 void Refresh()
 {
     auto &s=view.status;
     bool game=view.scene.pid!=0;
+    if (!game) config=preview;
     Text(SceneName,game?Widen(view.scene.key.c_str()):L"No active game");
     Text(State,view.message);
     for(auto [id,tab]:widgets) if((tab==0 || tab==3) && id<Label && id!=Hint && id!=Dimensions)
-        EnableWindow(Item(id),game || id==Advanced);
+        EnableWindow(Item(id),game || id==Advanced || id==Scale || id==Render);
     for(int id:{StartTitle,StartSteps,GoProfiles}) ShowWindow(Item(id),!game && !page && !advanced?SW_SHOWNA:SW_HIDE);
     EnableWindow(Item(LogLevel),game);
     Sel(LogLevel,config.logLevel);
@@ -460,18 +480,30 @@ void Refresh()
     CheckDlgButton(win,Show,config.gazeShow);
     CheckDlgButton(win,Patch,config.patch);
     Sel(Algorithm,config.mode);
-    Sel(Scale,config.pixelPercent==50?5:config.pixelPercent==70?6:config.pixelPercent?-1:VuScalePreset(config.upscaleFactor));
+    int render=-1;
+    for (int i=0;i<(int)std::size(renderPixels);++i) if (renderPixels[i]==config.renderPercent) render=i;
+    SelectValue(Render,render,(int)std::size(renderPixels),Fmt(L"%d%%",config.renderPercent));
+    SelectValue(Scale,VuScalePreset(VuFactor(config)),kVuScaleCount,Fmt(L"%.3f×  ·  Custom",VuFactor(config)));
+    EnableWindow(Item(Render),config.automatic);
     Sel(Area,config.gazeFollow?2:config.temporalArea==1?0:1);
     Sel(Size,lroundf((config.gazeFollow?config.gazeArea:config.temporalArea)*20)-6);
     Sel(Processing,lroundf(config.processingArea*20)-6);
     Sel(Sharp,lroundf(config.sharpness*20));
     Sel(Fx,config.patch?0:config.fxaa); Sel(Debug,config.debugView);
     Sel(Moving,Find(moving,config.localTrust)); Sel(Weight,Find(weights,config.maxWeight)); Sel(Tolerance,Find(tolerances,config.residualTol));
-    Text(Hint,!game?L"New games start in passthrough. Each game keeps its own settings.":
-        config.mode>3?L"This SDK is unavailable in the standard package. FSR 1 will run for this session.":
-        config.mode==kVuModeFsr? (VuFactor(config)==1?L"FSR 1 at native size provides sharpening only. It has no temporal AA.":L"FSR 1 scales each frame independently. It has no temporal AA."):
-        config.mode==kVuModeHybrid?(VuFactor(config)==1?L"At native size, FSR 1 showed fewer trails in the synthetic tests.":L"Hybrid uses Temporal with reduced history on moving objects. Headset validation pending."):
-        config.mode==kVuModeBilinear?L"Bilinear is a spatial reference. No sharpening or history.":L"Temporal reuses history where the estimated motion is reliable.");
+    if (config.mode>3) Text(Hint,L"This SDK is unavailable in the standard package. FSR 1 will run for this session.");
+    else if (!config.automatic) Text(Hint,L"SteamVR controls the render size. Turn on Automatic resolution to request a pixel percentage.");
+    else {
+        const auto &base=view.original[0];
+        const double appRatio=view.scene.appPercent?sqrt(view.scene.appPercent/100.):1.;
+        const UINT w=!game?2160:base.w?base.w:(UINT)lround(view.scene.w*appRatio);
+        const UINT h=!game?2160:base.h?base.h:(UINT)lround(view.scene.h*appRatio);
+        const double r=sqrt(RenderRatio(config));
+        if (w && h) Text(Hint,Fmt(L"%s   %.1f%% pixels   ·   %u×%u render   →   %u×%u output",
+             game?L"Plan per eye":L"Preview · 2160²",r*r*100,(unsigned)lround(w*r),(unsigned)lround(h*r),
+             OutputAxis(w,config),OutputAxis(h,config)));
+        else Text(Hint,L"Waiting for the original render size.");
+    }
     wstring dims;
     for(int i=0;i<2;++i) {
         auto &e=s.eyes[i]; auto &o=view.original[i];
@@ -479,7 +511,7 @@ void Refresh()
         dims+=Fmt(L"%s     Original %s     Input %s     Output %s\n",i?L"Right":L"Left   ",size(o.w,o.h).c_str(),
              size(e.w,e.h).c_str(),size(e.outW,e.outH).c_str());
     }
-    Text(Dimensions,dims);
+    Text(Dimensions,game?dims:L"Preview only. These choices do not change SteamVR or game profiles.\nOpen a game to edit its saved settings.");
     auto &e=s.eyes[0];
     wstring diag=Fmt(L"Requested   %s       Active   %s\n%s\n%s     Driver %s\nSteamVR %s     %s     Target %s per eye\n\n",
         ModeLabel(config.mode),!view.live?L"N/A":s.current.enabled?ModeLabel(s.current.mode):L"passthrough",
@@ -516,14 +548,14 @@ void Command(int id,int event)
     if(id==Advanced) { advanced=!advanced; Layout(); return; }
     if(id==Compare) { InterlockedExchange(&comparing,Checked(id)); return; }
     if(id==Profiles && event==CBN_SELCHANGE && Choice(id)>=0) {
-        VuSettings p;
+        Profile p;
         LoadSettings(ProfilePath(keys.at(Choice(id))),p);
         CheckDlgButton(win,ProfileEnable,p.enabled);
         return;
     }
     if(id==ApplyProfile && Choice(Profiles)>=0) {
         auto p=ProfilePath(keys.at(Choice(Profiles)));
-        VuSettings s;
+        Profile s;
         LoadSettings(p,s);
         s.enabled=Checked(ProfileEnable);
         Text(Result,SaveSettings(p,s)?L"Saved profile.":L"Save failed.");
@@ -555,7 +587,7 @@ void Command(int id,int event)
         if(ch.Open()) ch.SendCommand(id==ResetHist?kVuCmdResetHistory:id==Calibrate?kVuCmdCalibrateGaze:kVuCmdTrace,id==TraceStop?0:60);
         return;
     }
-    if(!view.scene.pid) return;
+    if(!view.scene.pid && (event!=CBN_SELCHANGE || (id!=Render && id!=Scale))) return;
     if(event==CBN_SELCHANGE) {
         int n=Choice(id);
         if(n<0) return;
@@ -563,7 +595,12 @@ void Command(int id,int event)
         case Algorithm:
             if(n>3) { SendMessageW(Item(id),CB_SETCURSEL,config.mode,0); Text(Result,L"Experimental adapters are limited to the separate harness."); return; }
             VuPreset(config,n); if(n==2) config.patch=0; break;
-        case Scale: config.pixelPercent=n==5?50:n==6?70:0; if(n<5) config.upscaleFactor=kVuScaleFactor[n]; break;
+        case Render:
+            if(!config.automatic || n>=(int)std::size(renderPixels)) return;
+            config.renderPercent=renderPixels[n]; break;
+        case Scale:
+            if(n>=kVuScaleCount) return;
+            config.pixelPercent=0; config.upscaleFactor=kVuScaleFactor[n]; break;
         case Area: config.gazeFollow=n==2; if(n==0) { config.temporalArea=1; config.patch=0; }
                    if(n==1 && config.temporalArea==1) config.temporalArea=config.sharpArea=.6f;
                    break;
@@ -591,6 +628,7 @@ void Command(int id,int event)
         default:return;
         }
     } else return;
+    if (!view.scene.pid) { preview=config; Refresh(); return; }
     Save();
 }
 

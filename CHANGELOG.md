@@ -2,6 +2,8 @@
 
 ## 0.7.3 • Full Frame FSR 1 test preview
 
+- Separate Real render and Upscale level. Preview per-eye dimensions without a game. Existing profiles keep linked scaling by default.
+
 - Use UTC for controller and compositor log entries, StereoCheck session notes and their filenames.
 - Add FSR1Compare.cmd to compare nearest-neighbor enlargement with FSR 1 at 2× and an experimental 4× in the standalone scene.
 - Compare scene-side and compositor-side FSR 1 at 1.30× and 1.50× with new standalone launchers. Both leave SteamVR resolution unchanged.

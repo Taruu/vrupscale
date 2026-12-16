@@ -119,7 +119,7 @@ def settings():
     app('--settings',p,'--set','mode=bad',expected=2)
     app('--settings',p,'--set','sharpness=nan',expected=2)
     check(True,'invalid CLI input and path traversal rejected')
-    for key in ('enabled=1garbage','automatic=UK','fxaa=anything','debugView=4','pixelPercent=11'):
+    for key in ('enabled=1garbage','automatic=UK','fxaa=anything','debugView=4','pixelPercent=11','renderPercent=11','renderPercent=101','renderPercent=25.5'):
         app('--settings',p,'--set',key,expected=2)
     p.write_text('[upscale]\nenabled=tomato\n')
     app('--settings',p,'--set','sharpness=0.25','--set','mode=hybrid')
@@ -393,6 +393,17 @@ def changes():
         proc=controller(76)
         check(until(lambda:status()['active']=='fsr' and '1200x1300->1200x1300' in status()['eye0']) and
               not journal.exists(),'native profile leaves SteamVR alone')
+        update('renderPercent=25','upscaleFactor=1.5')
+        def independent():
+            s=status()
+            return all(s['eye'+str(i)].startswith('600x650->900x975') for i in range(2))
+        check(until(independent,10) and abs(global_state()[0]-.25)<1e-5,
+              '25% render and independent 1.50x output in both eyes')
+        time.sleep(.9)
+        update('upscaleFactor=2')
+        check(until(lambda:status()['eye0'].startswith('600x650->1200x1300'),10) and abs(global_state()[0]-.25)<1e-5,
+              'changing upscale keeps explicit 25% render')
+        update('renderPercent=0')
         for opt,ratio,size in [('upscaleFactor=1.5',1/(1.5**2),'800x867'),
                                ('pixelPercent=50',.50,'849x919'),('pixelPercent=70',.70,'1004x1088')]:
             update(opt)

@@ -33,11 +33,19 @@ This is a Native 1.00× check. It changes no SteamVR scale or game profile. Keep
 
 1. Extract the complete Windows ZIP to a writable folder. Keep `payload` and `selftest` separate. With SteamVR and the controller closed, run `Preflight.cmd`. This checks installation readiness without opening SteamVR or changing its settings. Run `selftest\selftest.cmd` with SteamVR closed. It exercises immediate and deferred D3D11 contexts on the local GPU. Results go into `immediate.txt` and `deferred.txt` in the self-test folder.
 2. With SteamVR closed, open `vrupscale.exe`. In **Profiles**, check the SteamVR location, then select **Install / update**. The only installed runtime file is `SteamVR\bin\win64\dxgi.dll`. If a different tool owns it, the installer refuses to replace it. The controller runs from the extracted folder.
-3. Start SteamVR and open the intended scene. Check the application key on **Upscaling**. Choose **Native** first, enable that profile, and briefly check **Tint** under **Advanced** in both eyes. Look for a yellow square with a cyan 3x3 grid in each eye. A grid only in VR View confirms the mirror path alone. Turn Tint off after this check. The dashboard, internal tools and unidentified scenes are excluded.
+3. Start SteamVR and open the intended scene. Check the application key on **Upscaling**. Choose **Match upscale** and **1.00× Native** first, enable that profile, and briefly check **Tint** under **Advanced** in both eyes. Look for a yellow square with a cyan 3x3 grid in each eye. A grid only in VR View confirms the mirror path alone. Turn Tint off after this check. The dashboard, internal tools and unidentified scenes are excluded.
 4. Only on a route with verified stereo processing, choose **Ultra Quality** and enable **Automatic resolution**. Keep the controller open. Wait for verification of *both* eyes. Compare the original, input and output sizes. The default uses FSR 1, factor 1.30, RCAS 0.30, a fixed center 60% wide and high, Catmull-Rom outside and FXAA off.
 5. Use **Bypass upscaling** for an immediate comparison at the same input resolution. Disable the profile or close the controller to restore the saved global resolution. For a true native comparison, restore the original resolution and confirm the game adopted it.
 
 The controller saves settings in `%LOCALAPPDATA%\VRUpscaleNext` and a separate file per OpenVR application key under `profiles`. It never writes the game's own configuration. Automatic mode journals the global scale and Auto/Custom state, preserves the per-game multiplier and requests original scale × pixel fraction. Independent SteamVR changes take priority. If the measured dimensions do not match, the controller returns to passthrough and attempts restoration. Read [recovery](docs/RECOVERY.md) if it reports an outstanding change.
+
+### Real render and upscale level
+
+Try both controls with no game open. The preview uses a 2160 × 2160 example per eye. It saves nothing and changes no SteamVR settings. With a game open the controls edit that game's profile. The plan shows requested sizes. The Left and Right rows show measured sizes when available.
+
+- **Real render** sets the percentage of original pixels requested through Automatic resolution. At 25% each axis is half size. With Automatic resolution off, SteamVR controls the input.
+- **Upscale level** multiplies each input axis. At 25% render on a 2160 × 2160 baseline, the input is 1080 × 1080. Choosing 1.50× gives 1620 × 1620 and 2.00× gives 2160 × 2160. Changing this level keeps a fixed render percentage.
+- **Match upscale** keeps the original behavior. The render percentage follows the factor so the planned output matches the original size. The 4× stress test remains exclusive to FSR1Compare.cmd.
 
 | Render choice | Pixel fraction | Example input for 2160 × 2160 |
 |---|---:|---:|
@@ -81,7 +89,7 @@ Run from the extracted folder. The controller reads saved profile changes while 
 .\vrupscale.exe --profile steam.app.123 --set enabled=0
 ```
 
-`--set` accepts repeated keys. Mode IDs remain 0 Temporal, 1 FSR 1, 2 Bilinear, 3 Hybrid, 4 FSR 2 and 5 DLSS. `upscaleFactor` clears a previous pixel percentage. `pixelPercent=0` returns to the stored factor. Logging accepts `error`, `info` or `debug`. Trace is a timed command, defaulting to 60 seconds when the number is omitted. `--set` without a key uses the current eligible scene or disabled defaults. A profile edit alone does not start the controller. `--run-seconds N` runs that worker for a bounded headless session. Close the GUI before using it.
+`--set` accepts repeated keys. Mode IDs remain 0 Temporal, 1 FSR 1, 2 Bilinear, 3 Hybrid, 4 FSR 2 and 5 DLSS. `upscaleFactor` clears a previous pixel percentage. `pixelPercent=0` returns to the stored factor. Use `renderPercent=12` through `renderPercent=100` for independent input control. Use `renderPercent=0` for Match upscale. The legacy `pixelPercent` key selects the reciprocal factor. Logging accepts `error`, `info` or `debug`. Trace is a timed command, defaulting to 60 seconds when the number is omitted. `--set` without a key uses the current eligible scene or disabled defaults. A profile edit alone does not start the controller. `--run-seconds N` runs that worker for a bounded headless session. Close the GUI before using it.
 
 `--preflight` accepts `--steamvr` and a new `--report` file. It refuses to modify an existing report. `--install` and `--uninstall` accept an optional `--steamvr` root. Use `--report` with a file path for command results. For emergency recovery, close the controller and run `Restore.cmd`. See the [recovery guide](docs/RECOVERY.md) for exit codes and removal.
 

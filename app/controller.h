@@ -22,9 +22,15 @@ enum class PauseCause {
     MismatchedEyes, Mirror, OwnerChanged, ApplyFailed, SettingsChanged, Unverified, Recovery
 };
 const char *PauseCode(PauseCause cause);
+inline float RenderRatio(const Profile &p) {
+    return p.renderPercent ? p.renderPercent*.01f : VuPixelRatio(p);
+}
+inline uint32_t OutputAxis(uint32_t original,const Profile &p) {
+    return p.renderPercent ? (uint32_t)lround(original*sqrt(double(RenderRatio(p)))*VuFactor(p)) : original;
+}
 struct Snapshot {
     Scene scene;
-    VuSettings profile=DefaultSettings();
+    Profile profile=DefaultSettings();
     VuStatus status{};
     bool live=false, verified=false, quit=false, compare=false, paused=false;
     VuEye original[2]{}, observed[2]{};
@@ -34,9 +40,9 @@ struct Snapshot {
 
 bool ValidKey(const std::string &key);
 std::wstring ProfilePath(const std::string &key);
-void LoadProfileOrDefaults(const std::wstring &path,VuSettings &profile);
+void LoadProfileOrDefaults(const std::wstring &path,Profile &profile);
 Scene CurrentScene();
-bool VerifiedPair(const VuEye before[2], const VuEye after[2], float factor, DWORD now);
+bool VerifiedPair(const VuEye before[2], const VuEye after[2], const Profile &profile, DWORD now);
 void AppLog(const char *event, uint32_t tag=0);
 std::string StatusText(const VuStatus &s);
 bool WriteTextFile(const std::wstring &path,const std::string &data);

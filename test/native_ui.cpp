@@ -83,14 +83,36 @@ int main()
     view.message=L"Waiting for the compositor.";
     Refresh();
     check(TabCtrl_GetItemCount(Item(Tabs))==3 && !IsWindowEnabled(Item(Enable)) &&
-          Choice(Algorithm)==1 && Choice(Scale)==1 && Choice(Sharp)==6,"three tabs and safe initial choices");
+          Choice(Algorithm)==1 && Choice(Render)==0 && Choice(Scale)==1 && Choice(Sharp)==6,"three tabs and safe initial choices");
     Capture(L"initial.png");
+    Sel(Render,10); Command(Render,CBN_SELCHANGE);
+    Sel(Scale,4); Command(Scale,CBN_SELCHANGE);
+    config=view.profile; Refresh();
+    check(IsWindowEnabled(Item(Render)) && IsWindowEnabled(Item(Scale)) && Choice(Render)==10 &&
+          Choice(Scale)==4 && OutputAxis(2160,preview)==2160 && !lastSave && !view.profile.renderPercent,
+          "no-game preview survives refresh without saving a profile");
+    config=view.profile;
     view.scene.key="steam.app.123";
     view.scene.runtime="2.15.0";
     view.scene.w=view.scene.h=2160;
     view.scene.pid=42;
     view.scene.hz=90;
     view.live=true;
+    config.renderPercent=25;
+    config.upscaleFactor=1.5f;
+    Refresh();
+    check(IsWindowEnabled(Item(Render)) && Choice(Render)==10 && Choice(Scale)==2 &&
+          RenderRatio(config)==.25f && OutputAxis(2160,config)==1620,"independent render and upscale controls");
+    Capture(L"independent.png");
+    config.automatic=0;
+    Refresh();
+    check(!IsWindowEnabled(Item(Render)) && IsWindowEnabled(Item(Scale)),"manual resolution preserves control of output only");
+    config=DefaultSettings();
+    config.pixelPercent=50;
+    Refresh();
+    check(Choice(Scale)==kVuScaleCount && Choice(Render)==0 && OutputAxis(2160,config)==2160,
+          "linked legacy custom scale remains visible");
+    config=DefaultSettings();
     view.message=L"Verified both eyes • 59.2% / 59.2% of original pixels";
     VuPreset(config,kVuModeHybrid);
     config.enabled=config.gazeFollow=config.patch=1;

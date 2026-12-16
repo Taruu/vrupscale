@@ -26,14 +26,19 @@ extern std::wstring g_channelName;  // overridable (--channel)
 
 // ---- settings (same keys and meaning as the DLL reads) -------------------------------------------
 
-VuSettings DefaultSettings();
+// Render percentage belongs to the controller. Only the reconstruction
+// settings cross the shared-memory boundary. Zero keeps legacy linked scaling.
+struct Profile : VuSettings {
+    int renderPercent=0;
+};
+Profile DefaultSettings();
 // false: file missing (defaults). *adjusted: a value was changed on loading (an upscale factor
 // close to a scaling preset is moved onto it), so the caller should save them back.
-bool LoadSettings(const std::wstring &path, VuSettings &s, bool *adjusted = nullptr);
-bool SaveSettings(const std::wstring &path, const VuSettings &s);
-bool SameSettings(const VuSettings &a, const VuSettings &b);  // fields the app manages
+bool LoadSettings(const std::wstring &path, Profile &s, bool *adjusted = nullptr);
+bool SaveSettings(const std::wstring &path, const Profile &s);
+bool SameSettings(const Profile &a, const Profile &b);  // fields the app manages
 const wchar_t *ModeLabel(int mode);
-bool SetSettingByName(VuSettings &s, const std::wstring &key, const std::wstring &value);   // --set, call VuValidate after the last assignment
+bool SetSettingByName(Profile &s, const std::wstring &key, const std::wstring &value);   // --set, call VuValidate after the last assignment
 
 std::wstring ReadAppString(const wchar_t *key);               // [app] section of the settings file
 void WriteAppString(const wchar_t *key, const std::wstring &v);

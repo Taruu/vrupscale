@@ -195,7 +195,8 @@ bool ExportReport(const std::wstring &path,const VuStatus &s,const Snapshot *sna
                <<"\ncompositor="<<v.live<<"\npaused="<<v.paused<<"\npauseReason="<<PauseCode(v.cause)<<"\nverified="<<v.verified
                <<"\nbypass="<<v.compare<<"\nprofileEnabled="<<v.profile.enabled
                <<"\nautomatic="<<v.profile.automatic<<"\nrequestedMode="<<v.profile.mode
-               <<"\nrequestedPixelPercent="<<Number(VuPixelRatio(v.profile)*100)
+               <<"\nrequestedPixelPercent="<<Number(RenderRatio(v.profile)*100)
+               <<"\nrequestedUpscaleFactor="<<Number(VuFactor(v.profile))
                <<"\nroute="<<(v.scene.route==StreamRoute::Pico?"pico":v.scene.route==StreamRoute::SteamLink?"vrlink":"unknown")
                <<"\nappPercent="<<v.scene.appPercent<<"\nmirror="<<v.scene.mirror
                <<"\nrecommended="<<v.scene.w<<"x"<<v.scene.h<<"\n";
