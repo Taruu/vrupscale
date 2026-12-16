@@ -63,23 +63,51 @@ struct FsrScene {
         ComPtr<ID3D11ShaderResourceView> read[2];
         ComPtr<ID3D11UnorderedAccessView> write;
     } eyes[2];
-    ComPtr<ID3D11ComputeShader> cs[2];
+    ComPtr<ID3D11ComputeShader> cs[2], nearest;
     ComPtr<ID3D11SamplerState> clamp;
     ComPtr<ID3D11Buffer> constants;
     static UINT Reduced(UINT size,int preset) {
         return (UINT)std::lround(size/kVuScaleFactor[preset+1]);
     }
-    bool Open(Renderer &gpu,UINT w,UINT h,bool local=true) {
+    // The 4x case deliberately exceeds the normal FSR 1 presets. Scene only.
+    bool Open(Renderer &gpu,UINT w,UINT h,bool local=true,bool compare=false) {
+        if (compare && !local) return false;
         for (auto &e:eyes) {
             if (!gpu.Make(e.output,w,h,local?D3D11_BIND_UNORDERED_ACCESS:0)) return false;
-            for (int i=0;i<2;++i)
-                if (!gpu.Make(e.input[i],Reduced(w,i),Reduced(h,i))) return false;
+            for (int i=0;i<2;++i) {
+                const UINT factor=i?4:2;
+                if (!gpu.Make(e.input[i],compare?(w+factor/2)/factor:Reduced(w,i),
+                                         compare?(h+factor/2)/factor:Reduced(h,i))) return false;
+            }
         }
         if (!local) return true;
         auto dev=gpu.device.Get();
         for (int i=0;i<2;++i) {
             auto b=vu::GetShaderBlob(i?vu::SH_FSR_EASURCAS_X0:vu::SH_FSR_EASU_X0);
             if (!b.data || FAILED(dev->CreateComputeShader(b.data,b.size,nullptr,&cs[i]))) return false;
+        }
+        if (compare) {
+            // Point sampling keeps hard pixel edges visible before stream filtering.
+            const char shader[]=R"hlsl(
+Texture2DArray<float4> src : register(t0);
+RWTexture2DArray<float4> dst : register(u0);
+[numthreads(16,16,1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint w,h,layers,iw,ih;
+    dst.GetDimensions(w,h,layers);
+    if (id.x>=w || id.y>=h) return;
+    src.GetDimensions(iw,ih,layers);
+    uint2 pixel=(2*id.xy+1)*uint2(iw,ih)/(2*uint2(w,h));
+    dst[id]=src.Load(int4(pixel,0,0));
+}
+)hlsl";
+            ComPtr<ID3DBlob> code,errors;
+            if (FAILED(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"main","cs_5_0",
+                                  D3DCOMPILE_ENABLE_STRICTNESS,0,&code,&errors))) {
+                if (errors) fprintf(stderr,"%s\n",(const char*)errors->GetBufferPointer());
+                return false;
+            }
+            if (FAILED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&nearest))) return false;
         }
         D3D11_SAMPLER_DESC samp{};
         samp.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -106,7 +134,7 @@ struct FsrScene {
         }
         return true;
     }
-    void Dispatch(Renderer &gpu,int side,int preset,float sharp,bool grid) {
+    void Dispatch(Renderer &gpu,int side,int preset,float sharp,bool grid,bool raw=false) {
         auto &e=eyes[side];
         const auto &in=e.input[preset], &out=e.output;
         vu::SpatialParams p{};
@@ -121,10 +149,10 @@ struct FsrScene {
         ctx->UpdateSubresource(constants.Get(),0,nullptr,&p,0,0);
         ctx->CSSetConstantBuffers(0,1,constants.GetAddressOf());
         ctx->CSSetSamplers(0,1,clamp.GetAddressOf());
-        ctx->CSSetShader(cs[sharp>0].Get(),nullptr,0);
+        ctx->CSSetShader(raw?nearest.Get():cs[sharp>0].Get(),nullptr,0);
         ctx->CSSetShaderResources(0,1,e.read[preset].GetAddressOf());
         ctx->CSSetUnorderedAccessViews(0,1,e.write.GetAddressOf(),nullptr);
-        const UINT tile=sharp>0?32:16;
+        const UINT tile=!raw && sharp>0?32:16;
         ctx->Dispatch((out.w+tile-1)/tile,(out.h+tile-1)/tile,1);
         ID3D11ShaderResourceView *none=nullptr;
         ID3D11UnorderedAccessView *empty=nullptr;

@@ -36,6 +36,7 @@ int main()
     char line[256];
     bool good=false,recovered=false;
     while (fgets(line,sizeof(line),f)) {
+        assert(strlen(line)>=25 && line[4]=='-' && line[10]=='T' && line[19]=='.' && line[23]=='Z' && line[24]==' ');
         if (strstr(line,"Dropped records: 140")) good=true;
         if (strstr(line,"writer recovered")) recovered=true;
     }

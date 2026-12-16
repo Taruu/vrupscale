@@ -7,6 +7,7 @@
 #include <sstream>
 #include <cstdio>
 #include "../src/settings.h"
+#include "../src/utc.h"
 
 // The Valve C header declares a C-only bool typedef for __WIN32. MinGW C++
 // already has bool. Leave _WIN32 defined for the official calling conventions.
@@ -36,12 +37,13 @@ struct RunLog {
         text<<s<<'\n';
     }
     void Save() {
-        SYSTEMTIME t; GetLocalTime(&t);
-        const auto path=app::DataDir()+app::Fmt(L"\\stereo-%04u%02u%02u-%02u%02u%02u-%03u.txt",
+        const vu::UtcStamp saved;
+        const auto &t=saved.time;
+        const auto path=app::DataDir()+app::Fmt(L"\\stereo-%04u%02u%02u-%02u%02u%02u-%03uZ.txt",
             t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds);
         FILE *f=_wfopen(path.c_str(),L"wbx");
         if (!f) { puts("Could not save session notes."); return; }
-        auto body=text.str();
+        auto body=std::string("Saved ")+saved.iso+"\n"+text.str();
         bool wrote=fwrite(body.data(),1,body.size(),f)==body.size();
         if (fclose(f) || !wrote) puts("Incomplete session notes.");
         else puts("Session notes saved in %LOCALAPPDATA%\\VRUpscaleNext\\stereo-*.txt");
@@ -86,6 +88,22 @@ static int Offline(bool warp)
         if (fabs(center[0]-center[1]-separation)>.002) { puts("FAIL FSR 1 disparity"); return 1; }
     }
     puts("PASS FSR 1 1.30x and 1.50x, odd output, reversed eyes, grid, RCAS and disparity");
+    FsrScene comparison;
+    if (!comparison.Open(gpu,1024,1024,true,true)) return 1;
+    for (int p:{0,1}) for (bool raw:{true,false}) {
+        for (int e:{1,0}) {
+            auto &eye=comparison.eyes[e];
+            if (eye.input[p].w!=(p?256u:512u)) return 1;
+            gpu.Draw(eye.input[p],roomHead,optics[e],e,raw?-1.f:1.f);
+            comparison.Dispatch(gpu,e,p,raw?0.f:.3f,false,raw);
+            if (!gpu.VerifyOffline(eye.output,center[e],false,raw?(p?4:2):1)) {
+                printf("FAIL comparison preset=%d eye=%d raw=%d\n",p,e,raw);
+                return 1;
+            }
+        }
+        if (fabs(center[0]-center[1]-separation)>.004) return 1;
+    }
+    puts("PASS point sampling and FSR 1 at 2x and 4x with separate eyes");
     return 0;
 }
 
@@ -318,10 +336,11 @@ static int Probe()
     return 0;
 }
 
-enum class Mode { Native, Plain, SceneFsr, ProxyFsr };
+enum class Mode { Native, Plain, SceneFsr, Compare, ProxyFsr };
 static int Run(Mode mode,RunLog &log)
 {
-    const bool plain=mode==Mode::Plain, localFsr=mode==Mode::SceneFsr, proxyFsr=mode==Mode::ProxyFsr;
+    const bool compare=mode==Mode::Compare;
+    const bool plain=mode==Mode::Plain, localFsr=compare || mode==Mode::SceneFsr, proxyFsr=mode==Mode::ProxyFsr;
     const bool proxy=!plain && !localFsr, sweep=proxyFsr || localFsr;
     log.Line("VRUpscale Next " VU_APP_VERSION "  |  Stereo Check");
     if (!app::IsSteamVRRunning()) { log.Line("Connect the headset and start SteamVR first. No game required."); return 2; }
@@ -361,7 +380,7 @@ static int Run(Mode mode,RunLog &log)
     if (sweep) {
         if (localFsr) timer.Open(gpu.device.Get());
         vr.sys->GetRecommendedRenderTargetSize(&w,&h);
-        if (w<256 || h<256 || w>4096 || h>4096 || !fsr.Open(gpu,w,h,localFsr)) {
+        if (w<256 || h<256 || w>4096 || h>4096 || !fsr.Open(gpu,w,h,localFsr,compare)) {
             log.Line("Cannot allocate FSR 1 targets at the recommended size (256 to 4096 per axis).");
             return 2;
         }
@@ -381,7 +400,8 @@ static int Run(Mode mode,RunLog &log)
              plain ? "Plain rendering only. No controller writes." :
              "Look at the target. Clear for 3 s, yellow box and cyan grid for 19 s, then clear for 3 s.");
     log.Line("Close the dashboard and look forward. Esc ends only this check.");
-    if (sweep) log.Line("Native, 1.30x, 1.50x, Native. Each FSR phase starts with a 3 s grid, then clean RCAS 0.30.");
+    if (compare) log.Line("Native, 2x, 4x stress test, Native. Orange bar = nearest, green = FSR 1 + RCAS 0.30.");
+    else if (sweep) log.Line("Native, 1.30x, 1.50x, Native. Each FSR phase starts with a 3 s grid, then clean RCAS 0.30.");
     else log.Line("Input markers L=1488 R=1584, then both 1728. Scale stays at 1.00x.");
     vr.Snapshot(log,"scene");
     const auto route=vr.Route();
@@ -400,7 +420,8 @@ static int Run(Mode mode,RunLog &log)
     };
     DWORD start=0, nextCheck=0;
     unsigned submitted=0;
-    unsigned pairs[2]{};
+    unsigned pairs[2]{}, rawPairs[2]{};
+    const char *labels[2]={compare?"2.00x":"1.30x",compare?"4.00x":"1.50x"};
     int lastPhase=-1;
     HmdMatrix34_t anchor{};
     int result=3;
@@ -458,10 +479,12 @@ static int Run(Mode mode,RunLog &log)
         }
         auto head=Multiply(anchor,pose.mDeviceToAbsoluteTracking);
         auto &eyes=target[elapsed<asymmetricEnd?0:1];
-        const int phase=elapsed<warmup?0:elapsed<6000?1:elapsed<12000?2:elapsed<15000?3:elapsed<gridEnd?4:5;
+        const int phase=elapsed<warmup?0:elapsed<(compare?7000u:6000u)?1:elapsed<12000?2:
+                        elapsed<(compare?16000u:15000u)?3:elapsed<gridEnd?4:5;
         const int preset=phase>=3?1:0;
         const bool reduced=sweep && phase>0 && phase<5;
-        const bool grid=phase==1 || phase==3;
+        const bool raw=compare && (phase==1 || phase==3);
+        const bool grid=!compare && (phase==1 || phase==3);
         if (sweep && lastPhase!=phase) {
             if (proxyFsr) {
                 if (vr.apps->GetCurrentSceneProcessId()!=GetCurrentProcessId() || vr.overlay->IsDashboardVisible() ||
@@ -470,19 +493,20 @@ static int Run(Mode mode,RunLog &log)
             }
             const auto &s=reduced?fsr.eyes[0].input[preset]:fsr.eyes[0].output;
             std::ostringstream line;
-            line<<"ms="<<elapsed<<" "<<(reduced?(preset?"1.50x":"1.30x"):"Native")
+            line<<"ms="<<elapsed<<" "<<(reduced?labels[preset]:"Native")
+                <<(compare && reduced?(raw?" nearest":" FSR 1"):"")
                 <<" L/R render="<<s.w<<"x"<<s.h<<(proxyFsr?" requested proxy=":" submit=")<<w<<"x"<<h
-                <<" grid="<<grid<<" RCAS="<<(reduced && !grid?.30:0.);
+                <<" grid="<<grid<<" RCAS="<<(reduced && !grid && !raw?.30:0.);
             log.Line(line.str());
             lastPhase=phase;
         }
         for (int e=0;e<2;++e) {
             auto &dst=sweep?fsr.eyes[e].output:eyes[e];
-            gpu.Draw(reduced?fsr.eyes[e].input[preset]:dst,head,optics[e],e);
+            gpu.Draw(reduced?fsr.eyes[e].input[preset]:dst,head,optics[e],e,compare && reduced?(raw?-1.f:1.f):0.f);
         }
         if (reduced && localFsr) {
-            const bool timed=!grid && timer.Begin(gpu.ctx.Get(),preset);
-            for (int e=0;e<2;++e) fsr.Dispatch(gpu,e,preset,grid?0.f:.30f,grid);
+            const bool timed=!grid && !raw && timer.Begin(gpu.ctx.Get(),preset);
+            for (int e=0;e<2;++e) fsr.Dispatch(gpu,e,preset,grid || raw?0.f:.30f,grid,raw);
             if (timed) timer.End(gpu.ctx.Get());
         }
         for (int e=0;e<2;++e) {
@@ -494,16 +518,22 @@ static int Run(Mode mode,RunLog &log)
         gpu.ctx->Flush();
         if (err) { log.Line("OpenVR submission failed with code "+std::to_string((int)err)); break; }
         ++submitted;
-        if (reduced) ++pairs[preset];
+        if (raw) ++rawPairs[preset];
+        else if (reduced) ++pairs[preset];
     }
     bool stopped=control.StopAndConfirm();
     if (!stopped) { log.Line("Could not confirm passthrough. Controller heartbeat stopped."); result=4; }
     log.Line("Submitted stereo frames="+std::to_string(submitted));
     if (localFsr) {
-        log.Line("Scene-side FSR 1 stereo submissions 1.30x="+std::to_string(pairs[0])+" 1.50x="+std::to_string(pairs[1]));
+        if (compare) {
+            log.Line("Nearest stereo submissions 2.00x="+std::to_string(rawPairs[0])+" 4.00x="+std::to_string(rawPairs[1]));
+            if (!result && (!rawPairs[0] || !rawPairs[1])) result=4;
+        }
+        log.Line(std::string("Scene-side FSR 1 stereo submissions ")+labels[0]+"="+std::to_string(pairs[0])+
+                 " "+labels[1]+"="+std::to_string(pairs[1]));
         for (int p:{0,1}) {
             std::ostringstream line;
-            line<<(p?"1.50x":"1.30x")<<" FSR 1 + RCAS paired GPU samples="<<timer.count[p]<<" mean_ms=";
+            line<<labels[p]<<" FSR 1 + RCAS paired GPU samples="<<timer.count[p]<<" mean_ms=";
             if (timer.count[p]) line<<timer.ms[p]/timer.count[p]; else line<<"N/A";
             log.Line(line.str());
         }
@@ -536,6 +566,7 @@ static int Run(Mode mode,RunLog &log)
     if (result==0) vr.Snapshot(log,"end");
     vr.Close();
     if (result) log.Line("Check stopped early.");
+    else if (compare) log.Line("Comparison complete. Check orange then green twice in both eyes and return to Native.");
     else if (localFsr) log.Line("Scene-side FSR 1 complete. Confirm both grid intervals in each eye. Game proxy routing untested.");
     else if (proxyFsr) log.Line(control.paired[0]>=3 && control.paired[1]>=3 ?
         "Both FSR 1 scales measured. Confirm both grid intervals in each eye." :
@@ -557,8 +588,9 @@ int wmain(int argc,wchar_t **argv)
     auto mode=check::Mode::Native;
     if (argc==2 && !wcscmp(argv[1],L"--plain")) mode=check::Mode::Plain;
     else if (argc==2 && !wcscmp(argv[1],L"--fsr")) mode=check::Mode::SceneFsr;
+    else if (argc==2 && !wcscmp(argv[1],L"--compare")) mode=check::Mode::Compare;
     else if (argc==2 && !wcscmp(argv[1],L"--proxy-fsr")) mode=check::Mode::ProxyFsr;
-    else if (argc!=1) { puts("StereoCheck.exe [--probe | --plain | --fsr | --proxy-fsr | --offline | --offline-gpu]"); return 2; }
+    else if (argc!=1) { puts("StereoCheck.exe [--probe | --plain | --fsr | --compare | --proxy-fsr | --offline | --offline-gpu]"); return 2; }
     HANDLE owner=CreateMutexW(nullptr,TRUE,L"Local\\VRUpscaleNext.controller");
     if (!owner || GetLastError()==ERROR_ALREADY_EXISTS) {
         puts("Close VRUpscale or the previous check first. No settings changed.");

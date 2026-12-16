@@ -89,6 +89,7 @@ if '--dll' not in sys.argv:
 if '--package' in sys.argv:
     name='VRUpscaleNext-'+version+'-x64'
     files={'StereoCheck.exe':'build/StereoCheck.exe','StereoCheck.cmd':'tools/StereoCheck.cmd',
+           'FSR1Compare.cmd':'tools/FSR1Compare.cmd',
            'FSR1Check.cmd':'tools/FSR1Check.cmd','FSR1ProxyCheck.cmd':'tools/FSR1ProxyCheck.cmd',
            'vrupscale.exe':'build/vrupscale.exe','openvr_api.dll':'third_party/openvr/openvr_api.dll',
            'payload/dxgi.dll':'build/dxgi.dll','selftest/dxgi.dll':'build/dxgi.dll','selftest/selftest.exe':'build/selftest.exe',

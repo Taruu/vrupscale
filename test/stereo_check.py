@@ -33,8 +33,21 @@ def run(name,code,*opts):
     if r.returncode!=code or 'PASS proxy is in passthrough' not in text:
         print(text[-1300:])
         raise AssertionError((name,r.returncode,code))
+    if code!=2:
+        note,=(folder/'VRUpscaleNext').glob('stereo-*.txt')
+        saved=note.read_text().splitlines()[0]
+        assert re.fullmatch(r'Saved \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z',saved)
+        assert note.name=='stereo-'+saved[6:].replace('-','').replace('T','-').replace(':','').replace('.','-')+'.txt'
     print('PASS',name,'ended in passthrough',flush=True)
     return text
+if sys.argv[1:]!=['--proxy']:
+    s=run('comparison',0,'STUB_LINK','STUB_FSR','STUB_COMPARE')
+    assert re.findall(r'L/R render=(\d+x\d+) submit=1501x1313',s)==[
+        '1501x1313','751x657','751x657','375x328','375x328','1501x1313']
+    assert re.findall(r'ms=\d+ [24]\.00x (nearest|FSR 1)',s)==['nearest','FSR 1']*2
+    assert len(re.findall(r'paired GPU samples=[1-9]\d* mean_ms=[\d.]+',s))==2
+    assert 'Comparison complete' in s and not list(temp.rglob('*.ini')) and not list(temp.rglob('*.pending'))
+    if sys.argv[1:]==['--compare']: sys.exit(0)
 for name,opts in [('proxy-link',('STUB_LINK',)),('proxy-direct',('STUB_DIRECT',)),('proxy-split',())]:
     s=run(name,0,'STUB_PROXY',*opts)
     sampled=list(map(int,re.search(r'Sampled reconstructed views L/R=(\d+)/(\d+) (\d+)/(\d+)',s).groups()))

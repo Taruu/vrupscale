@@ -1,6 +1,8 @@
 # Hardware debugging checklist
 
-**PICO Connect passed the standalone FSR 1 check on 16 December 2026.** The tester saw both grid intervals in both eyes with VR View closed. SteamVR recorded 2,243 presents, zero dropped and zero reprojected. Game proxy stereo validation remains pending on both routes. Keep games at Native 1.00×. The [earlier hardware handoff](https://github.com/Taruu/vrupscale/blob/codex/vrupscale-next/docs/plans/2026-12-15-hardware-follow-up.md) describes the proxy tests.
+Record dates and times in UTC. New controller and compositor log lines use ISO 8601 with a trailing Z. StereoCheck uses the same UTC instant inside the note and in its filename. Older files without a zone may use the machine’s local clock. The December 15–16 headset records were converted from UTC+03:00. Performance ticks measure uptime.
+
+**PICO Connect and Steam Link passed the standalone FSR 1 check on 16 December 2026.** The tester saw both grid intervals in both eyes with VR View closed. The SteamVR scene summaries recorded 2,243 presents on PICO Connect and 2,235 on the confirmed Steam Link repeat, each with zero drops or reprojections. Game proxy stereo validation remains pending on both routes. Keep games at Native 1.00×. The [earlier hardware handoff](https://github.com/Taruu/vrupscale/blob/codex/vrupscale-next/docs/plans/2026-12-15-hardware-follow-up.md) describes the proxy tests.
 
 ## Full Frame FSR 1 on streamed headsets
 
@@ -22,6 +24,21 @@ Use the extracted 0.7.3 package. Start SteamVR using the desired headset connect
 Each axis is rounded independently. The test accepts recommendations from 256 to 4096 pixels per axis. The first launcher records asynchronous GPU timings for the two clean FSR dispatches together. These exclude rendering, encoding and transport. The second counts recent matching texture bindings with spatial job activity. A binding can be shared by multiple draws and a requested job can be skipped for unchanged content. Only independently labeled inputs with the expected dimensions and paired timings can pass its stereo check. A zero exit code alone says only that the scene finished. Never use these results to trigger automatic scaling.
 
 OpenVR exposes the eye to the submitting application. In [driver direct mode](https://github.com/ValveSoftware/openvr/blob/master/docs/Driver_API_Documentation.md#ivrdriverdirectmodecomponent), the driver can receive per-eye texture handles and present layers itself. Opening a shared texture in the compositor does not mean the driver will sample a substituted compositor view. No general pre-encode extension for PICO Connect was verified.
+
+## Pixel comparison
+
+Run **FSR1Compare.cmd** (`StereoCheck.exe --compare`) with the same precautions as FSR1Check. The scene renders both eyes at the same reduced dimensions for each pair and submits the original recommendation throughout. Compare the edges of the rings and the finest line pairs in both eyes. Head tracking stays active. No grid appears.
+
+| Seconds | Input per axis | Bar above the target | Processing |
+|---|---|---|---|
+| 0–3 | Native | None | Native |
+| 3–7 | Half | Orange | Nearest neighbor |
+| 7–12 | Half | Green | FSR 1 + RCAS 0.30 |
+| 12–16 | Quarter | Orange | Nearest neighbor |
+| 16–22 | Quarter | Green | FSR 1 + RCAS 0.30 |
+| 22–25 | Native | None | Native |
+
+The 4× phase deliberately goes beyond the normal presets. It makes pixel edges easier to see. Smoother edges can still lose detail. The timings cover only the two FSR dispatches and exclude rendering, encoding, transport and display. The test does not measure game speedup.
 
 ## Standalone stereo check
 
@@ -51,7 +68,7 @@ Steam Link may send each eye to a separate full-size render target. StereoCheck 
 | GeForce RTX 3080, driver 621.01, synthetic D3D11 | See [software results](BENCHMARKS.md) | [Lab results](EXPERIMENTS.md) | Live SteamVR composition and encoding |
 | PICO 4, PICO Connect, SteamVR | Untested | Lab only | Verify both eyes on this model |
 | PICO 4 Pro, PICO Connect 10.6.6 | Standalone pre-submit FSR 1 passed at both scales. Earlier proxy test had zero jobs. | Untested | Find a supported processing point for games |
-| PICO 4 Pro, Steam Link | Native headset grid confirmed with VR View closed | Untested | Separate targets seen in the trace. Live pairing remains unverified |
+| PICO 4 Pro, Steam Link | Standalone pre-submit FSR 1 passed at both scales. Earlier Native proxy grid visible. | Untested | Verify proxy reconstruction and live pairing on separate targets |
 | PICO 4, Steam Link | Untested | Lab only | Verify both eyes and compression |
 | Quest 2, Steam Link | Untested | Lab only | Verify both eyes and compression |
 | Virtual Desktop, SteamVR mode | Untested | Lab only | Check that the selected route passes through SteamVR |
@@ -75,9 +92,9 @@ The likely explanation is that PICO's direct-mode driver continued presenting ga
 
 **Steam Link comparison.** SteamVR loaded the vrlink driver and VRUpscale selected the VRChat profile at Native with Tint enabled. SteamVR also reported direct mode on this connection. The tester saw the same grid in the headset as in the desktop mirror and reported that it stayed visible for more than 10 seconds after closing VR View. This passes the Native visibility check for this session. The direct mode label alone cannot predict whether the grid reaches the headset.
 
-**Stereo measurement remains open.** From 22:30:30 through 22:31:24 Moscow time, all 55 one-second spatial records showed 2880×2880 processing. The controller reported one active texture pool and zero paired GPU samples. Its two eye readouts still showed 1344×1344 after draws at that size stopped. A single pool does not establish that only one eye received an image. Verify fresh, correctly assigned eye measurements before automatic scaling. Tint was switched off at 22:31:25 with Native FSR 1 still active.
+**Stereo measurement remains open.** From 19:30:30 through 19:31:24 UTC, all 55 one-second spatial records showed 2880×2880 processing. The controller reported one active texture pool and zero paired GPU samples. Its two eye readouts still showed 1344×1344 after draws at that size stopped. A single pool does not establish that only one eye received an image. Verify fresh, correctly assigned eye measurements before automatic scaling. Tint was switched off at 19:31:25 UTC with Native FSR 1 still active.
 
-**Follow-up trace.** Two automatic measurement attempts reported `missing_pair`. A five-second Native FSR 1 trace starting at 22:34:07 with Tint back on captured 1,640 single-slice draws at 2880×2880. Every draw had `eye=-1` (unknown side). The trace recorded 820 spatial jobs and no paired GPU samples. The viewport test in `CollectJobs` did not distinguish left from right. Keep the resolution at Native until stereo assignment is verified.
+**Follow-up trace.** Two automatic measurement attempts reported `missing_pair`. A five-second Native FSR 1 trace starting at 19:34:07 UTC with Tint back on captured 1,640 single-slice draws at 2880×2880. Every draw had `eye=-1` (unknown side). The trace recorded 820 spatial jobs and no paired GPU samples. The viewport test in `CollectJobs` did not distinguish left from right. Keep the resolution at Native until stereo assignment is verified.
 
 ## Before installing
 

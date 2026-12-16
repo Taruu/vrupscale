@@ -2,6 +2,8 @@
 
 ## 0.7.3 • Full Frame FSR 1 test preview
 
+- Use UTC for controller and compositor log entries, StereoCheck session notes and their filenames.
+- Add FSR1Compare.cmd to compare nearest-neighbor enlargement with FSR 1 at 2× and an experimental 4× in the standalone scene.
 - Compare scene-side and compositor-side FSR 1 at 1.30× and 1.50× with new standalone launchers. Both leave SteamVR resolution unchanged.
 - Keep cached texture dimensions visible after a sharpening change. Show matching texture sizes separately from stereo verification on streaming routes.
 - Stop the scene on a route switch and pause automatic scaling when VR View status is unavailable. Require paired GPU timings for a successful stereo check.

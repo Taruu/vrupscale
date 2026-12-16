@@ -125,6 +125,10 @@ float4 PS(float4 screen:SV_Position) : SV_Target {
             card=lerp(card,warm,disk(p,.13,aa));
             card=lerp(card,ink,disk(p,.043,aa));
             card=lerp(card,paper,disk(p-float2(info.z*.38,-1.072),.048,aa));
+            if (info.w!=0) {
+                float3 marker=info.w<0 ? float3(1,.62,.08) : float3(.04,.77,.39);
+                card=lerp(card,marker,rect(p-float2(0,.82),float2(.45,.065),aa));
+            }
             color=card;
         }
     }
@@ -156,10 +160,10 @@ float4 PS(float4 screen:SV_Position) : SV_Target {
         return SUCCEEDED(device->CreateTexture2D(&d,nullptr,&s.texture)) &&
                SUCCEEDED(device->CreateRenderTargetView(s.texture.Get(),nullptr,&s.view));
     }
-    void Draw(const Surface &s,const HmdMatrix34_t &head,const Optics &opt,int eye)
+    void Draw(const Surface &s,const HmdMatrix34_t &head,const Optics &opt,int eye,float indicator=0)
     {
         const Params p={Multiply(head,opt.eye),{opt.left,opt.right,opt.top,opt.bottom},
-                        {1.f/s.w,1.f/s.h,eye?1.f:-1.f,0}};
+                        {1.f/s.w,1.f/s.h,eye?1.f:-1.f,indicator}};
         D3D11_VIEWPORT vp{0,0,(float)s.w,(float)s.h,0,1};
         ctx->UpdateSubresource(buffer.Get(),0,nullptr,&p,0,0);
         ctx->RSSetViewports(1,&vp);
@@ -172,7 +176,7 @@ float4 PS(float4 screen:SV_Position) : SV_Target {
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
     }
     // Readback is only used with the synthetic offline pose. Never read a live frame.
-    bool VerifyOffline(const Surface &s,double &center,bool expectGrid=false)
+    bool VerifyOffline(const Surface &s,double &center,bool expectGrid=false,UINT block=0)
     {
         D3D11_TEXTURE2D_DESC d{};
         s.texture->GetDesc(&d);
@@ -184,8 +188,10 @@ float4 PS(float4 screen:SV_Position) : SV_Target {
         if (FAILED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&map))) return false;
         size_t red=0,blue=0,white=0,grid=0,core=0;
         double moment=0;
+        size_t withinBlockChanges=0;
         for (UINT y=0;y<s.h;++y) for (UINT x=0;x<s.w;++x) {
             const auto *p=(const unsigned char*)map.pData+y*map.RowPitch+4*x;
+            if (block && x%(block==1?2:block) && memcmp(p,p-4,4)) ++withinBlockChanges;
             if (p[0]>210 && p[1]<120 && p[2]<100) {
                 ++red;
                 if (x>.4*s.w && x<.6*s.w) { moment+=x+.5; ++core; }
@@ -196,6 +202,7 @@ float4 PS(float4 screen:SV_Position) : SV_Target {
         }
         ctx->Unmap(staging.Get(),0);
         center=core ? moment/(core*s.w) : 0;
+        if (block && (block==1 ? withinBlockChanges<100 : withinBlockChanges!=0)) return false;
         return red>500 && blue>500 && (expectGrid ? grid>1000 : !grid && white>10000) &&
                core>100 && fabs(center-.5)<.02;
     }

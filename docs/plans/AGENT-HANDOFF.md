@@ -2,11 +2,14 @@
 
 Reviewed 15–16 December 2026 against [0.7.2 at 1a23e87](https://github.com/Taruu/vrupscale/commit/1a23e874fb3bacfa6da24dff21fb62942d9c63e5). Use the [main roadmap](../ROADMAP.md) for priorities and the [hardware record](2026-12-15-hardware-follow-up.md) for the actual headset observations. Preserve the [original plan](VRUpscale-Next-Implementation-Plan.md) as supplied.
 
+Use UTC (UTC+00:00) for all notes, reports, log timestamps and dated filenames. Convert external timestamps using the source offset and preserve original logs. Keep measured durations and monotonic ticks unchanged.
+
 ## Start here · 0.7.3 on 16 December
 
 The two-pass Steam Link reproduction and the PICO no-draw control are in [the stub](../../test/stub/scene.cpp) and [the scene suite](../../test/stereo_check.py). See [the software results](2026-12-16-fsr1.md). Read the [hardware guide](../HARDWARE.md) before the next test. Keep the existing 0.7.2 headset observations separate.
 
-1. **FSR1Check.cmd passed on PICO Connect** at 1.30× and 1.50×. The tester confirmed both intervals in both eyes and the return to clear output. Repeat on Steam Link with VRChat and VR View closed. This path reconstructs only the test scene before OpenVR submission.
+1. **FSR1Check.cmd passed on PICO Connect and Steam Link** at 1.30× and 1.50×. The tester confirmed both intervals in both eyes and the return to clear output on PICO Connect and on the Steam Link repeat. This path reconstructs only the test scene before OpenVR submission.
+   **FSR1Compare.cmd** also passed visually on Steam Link at 2× and experimental 4×. The tester saw smoother output in both eyes. A PICO Connect comparison is still available without a proxy update.
 2. With the 0.7.3 proxy installed, try **FSR1ProxyCheck.cmd** on Steam Link first. A working grid plus matching bindings is useful spatial evidence even if live stereo assignment remains inconclusive. The PICO no-draw path needs a supported driver-side integration for game inputs. Neither launcher writes resolution settings.
 3. For automatic reduction, find a live per-eye signal independent of draw order, texture size and target identity. The two full-view observations are interchangeable under an eye swap. Test with equal-size independent inputs, reversed order, missing sides, conflicting evidence and target reuse. Keep automatic reduction paused without a reliable signal and never promote diagnostic aliases to a game profile.
 

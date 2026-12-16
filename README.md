@@ -19,7 +19,9 @@ With SteamVR running, close VRUpscale, VRChat, VR View and the dashboard. The fo
 | **FSR1Check.cmd** | The standalone scene renders fewer pixels and reconstructs each eye before OpenVR submission. Try this first on PICO Connect and Steam Link. No new proxy installation required. This only tests the included scene. |
 | **FSR1ProxyCheck.cmd** | The scene submits smaller textures and the installed 0.7.3 compositor proxy attempts reconstruction. Use this to test the path available to games. Unlabeled draws or missing GPU pairs remain inconclusive. |
 
-On 16 December, **FSR1Check.cmd passed inside the headset on PICO Connect** at 1.30× and 1.50×. The tester confirmed both grid intervals in both eyes with VR View closed. The scene returned to Native. Keep automatic resolution off for games on both routes until the [game proxy checks](docs/HARDWARE.md) pass.
+For a more visible comparison, run **FSR1Compare.cmd**. Watch the rings and fine lines. The orange bar marks nearest-neighbor enlargement and the green bar marks FSR 1 with sharpening. The first pair uses 2× scaling (25% of Native pixels). The second uses a 4× stress test (6.25%). Native returns at 22 seconds. This standalone check leaves the proxy idle.
+
+On 16 December, **FSR1Check.cmd passed inside the headset on PICO Connect and Steam Link** at 1.30× and 1.50×. The tester confirmed both grid intervals in both eyes with VR View closed. The scene returned to Native. Keep automatic resolution off for games on both routes until the [game proxy checks](docs/HARDWARE.md) pass.
 
 ## Standalone headset check
 

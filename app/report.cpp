@@ -1,6 +1,7 @@
 #include "controller.h"
 #include "json.h"
 #include "../src/rotate.h"
+#include "../src/utc.h"
 #include <algorithm>
 #include <sstream>
 #include <cstring>
@@ -13,7 +14,7 @@ void AppLog(const char *event, uint32_t tag)
     auto path=DataDir()+L"\\application.log";
     RotateLog(f,path,256);
     if (!f) return;
-    fprintf(f,"%llu [INFO] %s %08x %s\n",GetTickCount64(),VU_APP_VERSION,tag,event);
+    fprintf(f,"%s [INFO] tick=%llu %s %08x %s\n",vu::UtcStamp{}.iso,GetTickCount64(),VU_APP_VERSION,tag,event);
     fclose(f);
 }
 

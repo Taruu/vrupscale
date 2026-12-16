@@ -20,7 +20,8 @@ int wmain()
     }
     if (!st.hooksInstalled) return 10;
     check::RunLog log;
-    auto mode=GetEnvironmentVariableA("STUB_FSR",nullptr,0)?check::Mode::SceneFsr:
+    auto mode=GetEnvironmentVariableA("STUB_COMPARE",nullptr,0)?check::Mode::Compare:
+              GetEnvironmentVariableA("STUB_FSR",nullptr,0)?check::Mode::SceneFsr:
               GetEnvironmentVariableA("STUB_PROXY",nullptr,0)?check::Mode::ProxyFsr:check::Mode::Native;
     int result=check::Run(mode,log);
     if (result!=2) log.Save();

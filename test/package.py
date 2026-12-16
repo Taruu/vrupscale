@@ -21,7 +21,7 @@ with zipfile.ZipFile(archive) as z:
     assert {p for p in names if p.endswith(('.dll','.exe'))}=={
         'vrupscale.exe','stereocheck.exe','openvr_api.dll','payload/dxgi.dll','selftest/dxgi.dll','selftest/selftest.exe'}
     assert {'stereocheck.cmd','preflight.cmd','restore.cmd','selftest/selftest.cmd','readme.md','docs/recovery.md','docs/hardware.md'}<=names
-    assert {'fsr1check.cmd','fsr1proxycheck.cmd'}<=names
+    assert {'fsr1compare.cmd','fsr1check.cmd','fsr1proxycheck.cmd'}<=names
     assert len([p for p in names if p.startswith('licenses/')])>=5
     if '--gpu' in sys.argv:
         assert {'docs/benchmarks.md','docs/build.md','docs/experiments.md','docs/hardware.md'}<=names

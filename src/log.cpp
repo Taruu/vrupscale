@@ -1,5 +1,6 @@
 #include "common.h"
 #include "rotate.h"
+#include "utc.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -34,7 +35,7 @@ static void WriteQueued(std::vector<std::string> &batch)
     const LONG dropped = g_logDropped;
     g_logDropped = 0;
     LeaveCriticalSection(&g_logLock);
-    if (dropped) batch.emplace_back("Dropped records: " + std::to_string(dropped));
+    if (dropped) batch.emplace_back(std::string(UtcStamp{}.iso) + " Dropped records: " + std::to_string(dropped));
     for (auto &l : batch) {
         int i = l[0] == '\1' ? 1 : l[0] == '\2' ? 2 : 0;
         FILE *&f = g_logs[i];
@@ -91,11 +92,9 @@ void LogWrite(int level, const char *fmt, ...)
 {
     if (!g_logLockInit) return;
     static const char *kTags[] = { "ERROR", "INFO", "DEBUG", "TRACE" };
-    SYSTEMTIME st;
-    GetLocalTime(&st);
+    const UtcStamp stamp;
     char buf[2048];
-    int n = snprintf(buf, sizeof(buf), "%02u:%02u:%02u.%03u [%s] [t%lu] ",
-                     st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+    int n = snprintf(buf, sizeof(buf), "%s [%s] [t%lu] ", stamp.iso,
                      kTags[level < 0 ? 0 : (level > 3 ? 3 : level)], GetCurrentThreadId());
     va_list ap;
     va_start(ap, fmt);
