@@ -4,7 +4,16 @@ Reviewed 15–16 December 2026 against [0.7.2 at 1a23e87](https://github.com/Tar
 
 Use UTC (UTC+00:00) for all notes, reports, log timestamps and dated filenames. Convert external timestamps using the source offset and preserve original logs. Keep measured durations and monotonic ticks unchanged.
 
-## Start here · 0.7.5 on 16 December UTC
+## Start here · 16 December 2026 · 17:42 UTC
+
+**Next step belongs to the tester.** They chose to start SteamVR themselves. The [PICO experiment dd4958d](https://github.com/Taruu/vrupscale/commit/dd4958d302e7e3487366e4debf3fcbe4fc1a193d) is built and checked offline. SteamVR stayed closed. The separate launcher leaves the installed PICO driver and normal registration in place. Keep 0.7.5 installed. See the [results and limits](2026-12-16-fsr1.md#pico-direct-mode-experiment), [next headset test](2026-12-16-fsr1.md#next-user-test) and [launcher guide](../../experimental/PICO.md).
+
+- **Passed in VRChat on Steam Link.** Live 25% and FSR 1 at 2.00× measured 1176² → 2352², centered in both eyes. Stream fit preserves the active range. The 90% game multiplier stays independent of Live.
+- **Still failing on normal PICO Connect.** Real render changed visibly and restored. VRChat produced zero proxy FSR passes. Automatic still lacks verified stereo on both routes.
+- **PICO lab only.** 429 software layer checks, 429 GPU layer checks and 637 mock-driver checks passed. The stable and experimental packages rebuilt identically from extracted source. No actual PICO adapter session or game pass has been observed.
+- **Next.** Run `Pico-Check.cmd`, then `Pico-Standalone.cmd`, then the standard **FSR1ProxyCheck.cmd** with the dashboard and VR View closed. Require two centered grid intervals in both eyes and increasing driver `stereoPairs`. Save only relevant UTC readings. Use a separate Games session only after both checks pass. A normal SteamVR launch returns to the installed PICO driver.
+
+## Earlier 0.7.5 tests on 16 December UTC
 
 Read the [game and framebuffer investigation](2026-12-16-fsr1.md#074-game-sessions--16161623-utc) and [live request test](../HARDWARE.md#testing-the-live-request). The app now offers a per-game Live SteamVR request, separate from verified Automatic resolution. Its opt-in is off by default. Game input, FSR image, work buffer and stream allocation have different meanings. The padded 1052/2900 GPU replay passed. The matching layout 10 controller and proxy were installed. In [VRChat on PICO Connect](2026-12-16-fsr1.md#pico-connect-with-vrchat--165653165715-utc) the 25% request visibly softened the scene and restoration returned it to normal. The proxy executed zero FSR 1 passes. Global returned to 100% manual, the game multiplier stayed at 90% and the profile hash matched the backup. A 25% relative request needs at least 80% global. The [Steam Link VRChat test](2026-12-16-fsr1.md#steam-link-with-vrchat--17011707-utc) measured 1176² active pixels at 25%, reconstructed to 2352², fitted back into the original range. The profile returned to its prior 20% Live, 1.00× setting. The tester saw all four edges centered in both eyes. The proxy still lacked stereo labels. Standby interrupted sustained timing measurements.
 
